@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     llm_base_url: str = "http://localhost:11434/v1"
     llm_api_key: str = "ollama"
     llm_model: str = "qwen2.5:7b"
+    # Отдельная модель для ответов на казахском (Qwen 7B пишет на нём слабо). Пусто — llm_model.
+    llm_model_kk: str | None = None
     llm_temperature: float = 0.1
     azure_api_version: str = "2024-10-21"
 

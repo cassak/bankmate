@@ -39,3 +39,9 @@ def test_decide_survives_llm_failure():
 
     d = decide(Broken(responses=[""]), "Вопрос", [])
     assert (d.route, d.query) == ("rag", "Вопрос")
+
+
+def test_answer_lang_only_for_supported_languages():
+    assert parse_decision('{"route": "chat", "query": "x", "answer_lang": "en"}', "x").answer_lang == "en"
+    assert parse_decision('{"route": "chat", "query": "x", "answer_lang": "de"}', "x").answer_lang is None
+    assert parse_decision('{"route": "chat", "query": "x", "answer_lang": null}', "x").answer_lang is None

@@ -156,7 +156,7 @@ def _sse(event: str, data) -> str:
 
 @app.post("/chat/stream")
 def chat_stream(req: ChatRequest) -> StreamingResponse:
-    """SSE: session → route → [sources] → token… → done (или error)."""
+    """SSE: session → route → [sources] → token… [reset → token…] → done (или error)."""
     sid = str(req.session_id or uuid4())
     history = get_memory().load(sid)
 
@@ -172,6 +172,8 @@ def chat_stream(req: ChatRequest) -> StreamingResponse:
                     yield _sse("sources", [s.model_dump() for s in _sources(ev.data)])
                 elif ev.type == "token":
                     yield _sse("token", ev.data)
+                elif ev.type == "reset":  # перегенерация из-за смены языка — клиент стирает текст
+                    yield _sse("reset", None)
                 elif ev.type == "done":
                     sources = _sources(ev.data["hits"])
                     _save_turn(sid, req.question, ev.data["answer"], route, sources)

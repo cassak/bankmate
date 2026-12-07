@@ -10,14 +10,15 @@ from bankmate.rag.store import Hit
 HIT = Hit(1, 10, "policy.md", None, "Gold: 1 000 000 ₸ в сутки", 0.9)
 
 
-def _graph(route_json: str, answer: str, seen_queries: list[str] | None = None):
+def _graph(route_json: str, answer: str | list[str], seen_queries: list[str] | None = None):
     def retriever(query: str) -> list[Hit]:
         if seen_queries is not None:
             seen_queries.append(query)
         return [HIT]
 
     router_llm = FakeListChatModel(responses=[route_json])
-    answer_llm = GenericFakeChatModel(messages=iter([AIMessage(content=answer)]))
+    answers = [answer] if isinstance(answer, str) else answer
+    answer_llm = GenericFakeChatModel(messages=iter([AIMessage(content=a) for a in answers]))
     return build_graph(router_llm, answer_llm, retriever)
 
 
@@ -61,3 +62,58 @@ def test_router_tokens_are_not_streamed_to_user():
     tokens = "".join(e.data for e in run_stream(g, "Привет", []) if e.type == "token")
     assert "route" not in tokens
     assert tokens == "Здравствуйте!"
+
+
+def test_language_drift_triggers_reset_and_regeneration():
+    g = _graph(
+        '{"route": "chat", "query": "Привет! как дела?"}',
+        ["Привет! Хорошо, 谢谢！你好", "Привет! Всё хорошо, спасибо."],
+    )
+    events = list(run_stream(g, "Привет! как дела?", []))
+    types = [e.type for e in events]
+    assert "reset" in types
+    after_reset = types[types.index("reset") + 1 :]
+    final = "".join(e.data for e in events[types.index("reset") + 1 :] if e.type == "token")
+    assert final == "Привет! Всё хорошо, спасибо."
+    assert events[-1].data["answer"] == final
+    assert after_reset[-1] == "done"
+
+
+def test_persistent_drift_is_cut_after_max_attempts():
+    drift = "Привет! Хорошо, 谢谢！"
+    g = _graph('{"route": "chat", "query": "x"}', [drift, drift, drift])
+    state = run(g, "Привет! как дела?", [])
+    assert state["answer"] == "Привет! Хорошо,"
+
+
+def test_unsupported_language_skips_llm():
+    queries: list[str] = []
+    g = _graph('{"route": "rag", "query": "x"}', "не должно вызываться", queries)
+    state = run(g, "Hallo, wie geht es dir heute?", [])
+    assert state["route"] == "unsupported"
+    assert queries == []
+    assert "Kazakh, Russian and English" in state["answer"]
+
+
+def test_route_event_contains_detected_language():
+    g = _graph('{"route": "chat", "query": "Сәлем"}', "Сәлем! Жақсы, рахмет.")
+    route = next(e for e in run_stream(g, "Сәлем! Қалайсың?", []) if e.type == "route")
+    assert route.data["lang"] == "kk"
+
+
+def test_explicit_answer_language_overrides_question_language():
+    g = _graph(
+        '{"route": "chat", "query": "переведи на английский", "answer_lang": "en"}',
+        "KYC means Know Your Customer: identifying and verifying clients.",
+    )
+    route = next(e for e in run_stream(g, "переведи на английский", []) if e.type == "route")
+    assert route.data["lang"] == "en"
+
+
+def test_answer_model_is_chosen_by_language():
+    router_llm = FakeListChatModel(responses=['{"route": "chat", "query": "x"}'] * 2)
+    kk_llm = GenericFakeChatModel(messages=iter([AIMessage(content="Сәлем! Жақсы, рахмет.")]))
+    ru_llm = GenericFakeChatModel(messages=iter([AIMessage(content="Привет! Всё хорошо.")]))
+    g = build_graph(router_llm, {"kk": kk_llm, "ru": ru_llm, "en": ru_llm}, lambda q: [])
+    assert run(g, "Сәлем! Қалайсың?", [])["answer"] == "Сәлем! Жақсы, рахмет."
+    assert run(g, "Привет! Как дела?", [])["answer"] == "Привет! Всё хорошо."

@@ -27,23 +27,31 @@ def get_client() -> OpenAI:
 
 
 @lru_cache
-def get_chat_model() -> BaseChatModel:
+def get_chat_model(model: str | None = None) -> BaseChatModel:
     s = get_settings()
+    model = model or s.llm_model
     if s.llm_provider == "azure":
         return AzureChatOpenAI(
             azure_endpoint=s.llm_base_url,
             api_key=s.llm_api_key,
             api_version=s.azure_api_version,
-            azure_deployment=s.llm_model,
+            azure_deployment=model,
             temperature=s.llm_temperature,
         )
     return ChatOpenAI(
         base_url=s.llm_base_url,
         api_key=s.llm_api_key,
-        model=s.llm_model,
+        model=model,
         temperature=s.llm_temperature,
         timeout=300,
     )
+
+
+def get_answer_models() -> dict[str, BaseChatModel]:
+    """Модель ответа для каждого языка (ru/en — основная, kk — llm_model_kk, если задана)."""
+    s = get_settings()
+    default = get_chat_model()
+    return {"ru": default, "en": default, "kk": get_chat_model(s.llm_model_kk or s.llm_model)}
 
 
 def embed(texts: list[str]) -> list[list[float]]:

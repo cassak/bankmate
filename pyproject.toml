@@ -17,6 +17,7 @@ dependencies = [
     "langgraph>=1.2",
     "langchain-openai>=1.8",
     "redis>=5.2",
+    "lingua-language-detector>=2.0",
 ]
 
 [project.optional-dependencies]

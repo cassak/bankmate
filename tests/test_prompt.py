@@ -33,10 +33,17 @@ def test_no_hits_marks_empty_context():
     assert "(ничего не найдено)" in build_messages("?", [])[-1]["content"]
 
 
-def test_language_instruction_follows_question_language():
-    from bankmate.rag.answer import language_instruction
+def test_language_instruction_by_code():
+    assert "русском" in build_messages("?", [], lang="ru")[-1]["content"]
+    assert "қазақ" in build_messages("?", [], lang="kk")[-1]["content"]
+    assert "English" in build_messages("?", [], lang="en")[-1]["content"]
 
-    assert "русском" in language_instruction("Какой лимит по карте?")
-    assert "English" in language_instruction("What is the LCR minimum?")
-    assert "қазақ" in language_instruction("Картаның лимиті қандай?")
-    assert "русском" in language_instruction("Какой минимальный LCR?")  # смешанный текст
+
+def test_history_drops_assistant_messages_with_foreign_script():
+    history = [
+        {"role": "user", "content": "Привет"},
+        {"role": "assistant", "content": "Привет! Хорошо,谢谢！"},
+        {"role": "assistant", "content": "Всё хорошо"},
+    ]
+    contents = [m["content"] for m in build_messages("?", [], history)[1:-1]]
+    assert contents == ["Привет", "Всё хорошо"]

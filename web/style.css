@@ -71,6 +71,7 @@ main { display: flex; flex-direction: column; height: 100vh; }
 }
 .route-rag { background: var(--brand-tint); color: var(--brand); }
 .route-chat { background: var(--bg); color: var(--muted); }
+.route-unsupported { background: #fff5f3; color: #b3261e; }
 .body.status { color: var(--muted); font-style: italic; }
 .msg.error { border-color: var(--salmon); background: #fff5f3; }
 .sources { margin-top: 10px; font-size: 13px; white-space: normal; }

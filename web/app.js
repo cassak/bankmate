@@ -52,6 +52,7 @@ const emptyHTML = $("messages").innerHTML;
 const ROUTES = {
   rag: { label: "По документам", status: "Ищу в документах…" },
   chat: { label: "Диалог", status: "Думаю…" },
+  unsupported: { label: "Язык не поддерживается", status: "…" },
 };
 
 // ---------- чат ----------
@@ -162,6 +163,10 @@ async function ask(question) {
         answer += data;
         body.textContent = answer;
         el.scrollIntoView({ block: "end" });
+      } else if (event === "reset") {
+        answer = "";
+        body.classList.add("status");
+        body.textContent = "Уточняю формулировку ответа…";
       } else if (event === "error") {
         el.classList.add("error");
         body.classList.remove("status");

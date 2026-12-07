@@ -31,7 +31,7 @@ services:
     image: ollama/ollama:latest
     environment:
       OLLAMA_HOST: ollama:11434
-    entrypoint: ["sh", "-c", "ollama pull ${LLM_MODEL:-qwen2.5:7b} && ollama pull ${EMBED_MODEL:-bge-m3}"]
+    entrypoint: ["sh", "-c", "ollama pull ${LLM_MODEL:-qwen2.5:7b} && ollama pull ${EMBED_MODEL:-bge-m3} && if [ -n \"${LLM_MODEL_KK:-}\" ]; then ollama pull ${LLM_MODEL_KK}; fi"]
     depends_on: [ollama]
     profiles: [ollama]
 
@@ -44,6 +44,8 @@ services:
       DATABASE_URL: postgresql://bankmate:bankmate@postgres:5432/bankmate
       REDIS_URL: redis://redis:6379/0
       LLM_BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:11434/v1}
+      LLM_MODEL: ${LLM_MODEL:-qwen2.5:7b}
+      LLM_MODEL_KK: ${LLM_MODEL_KK:-}
     ports: ["8000:8000"]
     volumes:
       - ./data:/app/data
