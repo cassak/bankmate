@@ -55,6 +55,29 @@ const ROUTES = {
   unsupported: { label: "Язык не поддерживается", status: "…" },
 };
 
+// ---------- автопрокрутка ----------
+// Любое изменение ленты (токены, статусы, бейдж маршрута, источники, перегенерация)
+// прокручивает её вниз — если пользователь сам не ушёл наверх перечитать ответ.
+const feed = $("messages");
+let stickToBottom = true;
+
+function scrollToBottom() {
+  feed.scrollTop = feed.scrollHeight;
+}
+feed.addEventListener("scroll", () => {
+  stickToBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
+});
+new MutationObserver(() => {
+  if (stickToBottom) scrollToBottom();
+}).observe(feed, {
+  childList: true, subtree: true, characterData: true,
+  attributes: true, attributeFilter: ["open"], // раскрытие «Источники»
+});
+// Высота меняется и без мутаций: перенос строк при ресайзе окна
+new ResizeObserver(() => {
+  if (stickToBottom) scrollToBottom();
+}).observe(feed);
+
 // ---------- чат ----------
 function addMessage(role, text = "") {
   $("empty")?.remove();
@@ -64,8 +87,7 @@ function addMessage(role, text = "") {
   body.className = "body";
   body.textContent = text;
   el.append(body);
-  $("messages").append(el);
-  el.scrollIntoView({ block: "end" });
+  feed.append(el);
   return el;
 }
 
@@ -119,6 +141,7 @@ async function newChat() {
 }
 
 async function ask(question) {
+  stickToBottom = true; // новый вопрос — всегда возвращаемся к низу ленты
   addMessage("user", question);
   const el = addMessage("assistant");
   const body = el.querySelector(".body");
@@ -162,7 +185,6 @@ async function ask(question) {
         if (!answer) body.classList.remove("status");
         answer += data;
         body.textContent = answer;
-        el.scrollIntoView({ block: "end" });
       } else if (event === "reset") {
         answer = "";
         body.classList.add("status");
