@@ -1,0 +1,191 @@
+import json
+import logging
+from collections.abc import Iterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from uuid import UUID, uuid4
+
+from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from bankmate import db
+from bankmate.agent import graph as agent
+from bankmate.agent.memory import get_memory
+from bankmate.config import get_settings
+from bankmate.rag import store
+from bankmate.rag.ingest import EmptyDocumentError, ingest_file
+from bankmate.rag.parsers import UnsupportedFileError
+from bankmate.rag.store import Hit
+
+log = logging.getLogger("bankmate")
+WEB_DIR = Path(__file__).resolve().parents[3] / "web"
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    db.init_schema()
+    db.get_pool()
+    agent.get_graph()
+    yield
+    db.get_pool().close()
+
+
+app = FastAPI(title="BankMate API", version="0.2.0", lifespan=lifespan)
+
+
+class ChatRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=4000)
+    session_id: UUID | None = None  # нет — создаётся новая сессия
+
+
+class Source(BaseModel):
+    n: int
+    document_id: int
+    filename: str
+    page: int | None
+    snippet: str
+    score: float
+
+
+class ChatResponse(BaseModel):
+    session_id: UUID
+    route: str
+    query: str
+    answer: str
+    sources: list[Source]
+
+
+def _sources(hits: list[Hit]) -> list[Source]:
+    return [
+        Source(
+            n=i,
+            document_id=h.document_id,
+            filename=h.filename,
+            page=h.page,
+            snippet=h.content[:400],
+            score=round(h.score, 4),
+        )
+        for i, h in enumerate(hits, 1)
+    ]
+
+
+def _save_turn(sid: str, question: str, answer: str, route: str, sources: list[Source]) -> None:
+    get_memory().append(
+        sid,
+        {"role": "user", "content": question},
+        {
+            "role": "assistant",
+            "content": answer,
+            "route": route,
+            "sources": [s.model_dump() for s in sources],
+        },
+    )
+
+
+@app.get("/health")
+def health() -> dict:
+    with db.get_pool().connection() as conn:
+        conn.execute("SELECT 1")
+    get_memory().ping()
+    return {"status": "ok", "model": get_settings().llm_model}
+
+
+# ---------- документы ----------
+
+
+@app.post("/documents", status_code=201)
+def upload_document(file: UploadFile) -> dict:
+    data = file.file.read()
+    if len(data) > get_settings().max_upload_mb * 1024 * 1024:
+        raise HTTPException(413, "Файл слишком большой")
+    try:
+        result = ingest_file(file.filename or "upload", data)
+    except (UnsupportedFileError, EmptyDocumentError) as e:
+        raise HTTPException(422, str(e)) from e
+    return result.__dict__
+
+
+@app.get("/documents")
+def get_documents() -> list[dict]:
+    return [d.__dict__ for d in store.list_documents()]
+
+
+@app.delete("/documents/{doc_id}", status_code=204)
+def remove_document(doc_id: int) -> None:
+    if not store.delete_document(doc_id):
+        raise HTTPException(404, "Документ не найден")
+
+
+# ---------- сессии ----------
+
+
+@app.get("/sessions/{session_id}/messages")
+def get_session_messages(session_id: UUID) -> list[dict]:
+    return get_memory().load(str(session_id))
+
+
+@app.delete("/sessions/{session_id}", status_code=204)
+def clear_session(session_id: UUID) -> None:
+    get_memory().clear(str(session_id))
+
+
+# ---------- чат ----------
+
+
+@app.post("/chat", response_model=ChatResponse)
+def chat(req: ChatRequest) -> ChatResponse:
+    sid = str(req.session_id or uuid4())
+    history = get_memory().load(sid)
+    state = agent.run(agent.get_graph(), req.question, history)
+    sources = _sources(state.get("hits", []))
+    _save_turn(sid, req.question, state["answer"], state["route"], sources)
+    return ChatResponse(
+        session_id=sid,
+        route=state["route"],
+        query=state["query"],
+        answer=state["answer"],
+        sources=sources,
+    )
+
+
+def _sse(event: str, data) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+@app.post("/chat/stream")
+def chat_stream(req: ChatRequest) -> StreamingResponse:
+    """SSE: session → route → [sources] → token… → done (или error)."""
+    sid = str(req.session_id or uuid4())
+    history = get_memory().load(sid)
+
+    def events() -> Iterator[str]:
+        yield _sse("session", {"session_id": sid})
+        route = "rag"
+        try:
+            for ev in agent.run_stream(agent.get_graph(), req.question, history):
+                if ev.type == "route":
+                    route = ev.data["route"]
+                    yield _sse("route", ev.data)
+                elif ev.type == "sources":
+                    yield _sse("sources", [s.model_dump() for s in _sources(ev.data)])
+                elif ev.type == "token":
+                    yield _sse("token", ev.data)
+                elif ev.type == "done":
+                    sources = _sources(ev.data["hits"])
+                    _save_turn(sid, req.question, ev.data["answer"], route, sources)
+        except Exception as e:  # ошибка посреди стрима — отдаём клиенту, а не рвём соединение
+            log.exception("agent stream failed")
+            yield _sse("error", str(e))
+        yield _sse("done", None)
+
+    return StreamingResponse(events(), media_type="text/event-stream")
+
+
+@app.get("/", include_in_schema=False)
+def index() -> FileResponse:
+    return FileResponse(WEB_DIR / "index.html")
+
+
+app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")

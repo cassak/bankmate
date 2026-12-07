@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BankMate — AI Copilot</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<aside>
+  <h1>BankMate</h1>
+  <p class="muted">Внутренний AI Copilot</p>
+  <button type="button" id="new-chat" class="new-chat">+ Новый диалог</button>
+
+  <label class="drop" id="drop">
+    <input type="file" id="file" multiple accept=".pdf,.docx,.md,.txt" hidden>
+    <strong>Загрузить документы</strong>
+    <span class="muted">PDF, DOCX, MD, TXT — перетащите сюда или нажмите</span>
+  </label>
+  <div id="upload-status" class="muted"></div>
+
+  <h2>База знаний</h2>
+  <ul id="docs"></ul>
+</aside>
+
+<main>
+  <div id="messages">
+    <div class="empty" id="empty">
+      <p>Задайте вопрос по загруженным документам.</p>
+      <p class="muted">Например: «Какой лимит снятия наличных по карте Gold?», а затем «а для Platinum?»</p>
+    </div>
+  </div>
+  <form id="ask">
+    <textarea id="question" rows="2" placeholder="Ваш вопрос…" required></textarea>
+    <button type="submit" id="send">Спросить</button>
+  </form>
+</main>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

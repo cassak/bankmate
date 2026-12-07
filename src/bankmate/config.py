@@ -1,0 +1,37 @@
+from functools import lru_cache
+from typing import Literal
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    database_url: str = "postgresql://bankmate:bankmate@localhost:5432/bankmate"
+    redis_url: str = "redis://localhost:6379/0"
+
+    # Память диалога
+    memory_ttl_hours: int = 24
+    memory_max_messages: int = 20
+
+    # LLM: любой OpenAI-совместимый провайдер. Ollama отдаёт OpenAI API на /v1.
+    llm_provider: Literal["ollama", "openai", "azure"] = "ollama"
+    llm_base_url: str = "http://localhost:11434/v1"
+    llm_api_key: str = "ollama"
+    llm_model: str = "qwen2.5:7b"
+    llm_temperature: float = 0.1
+    azure_api_version: str = "2024-10-21"
+
+    embed_model: str = "bge-m3"
+    embed_dim: int = 1024
+    embed_batch_size: int = 32
+
+    chunk_size: int = 1000
+    chunk_overlap: int = 150
+    top_k: int = 6
+    max_upload_mb: int = 50
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

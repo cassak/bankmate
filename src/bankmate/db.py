@@ -1,0 +1,52 @@
+from functools import lru_cache
+
+import psycopg
+from pgvector.psycopg import register_vector
+from psycopg_pool import ConnectionPool
+
+from bankmate.config import get_settings
+
+SCHEMA = """
+CREATE EXTENSION IF NOT EXISTS vector;
+
+CREATE TABLE IF NOT EXISTS documents (
+    id          BIGSERIAL PRIMARY KEY,
+    filename    TEXT NOT NULL,
+    sha256      TEXT NOT NULL UNIQUE,
+    pages       INT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS chunks (
+    id           BIGSERIAL PRIMARY KEY,
+    document_id  BIGINT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    chunk_index  INT NOT NULL,
+    page         INT,
+    content      TEXT NOT NULL,
+    embedding    vector({dim}) NOT NULL,
+    tsv          tsvector GENERATED ALWAYS AS (to_tsvector('simple', content)) STORED
+);
+
+CREATE INDEX IF NOT EXISTS chunks_embedding_idx ON chunks USING hnsw (embedding vector_cosine_ops);
+CREATE INDEX IF NOT EXISTS chunks_tsv_idx ON chunks USING gin (tsv);
+CREATE INDEX IF NOT EXISTS chunks_document_idx ON chunks (document_id);
+"""
+
+
+def init_schema() -> None:
+    s = get_settings()
+    with psycopg.connect(s.database_url, autocommit=True) as conn:
+        conn.execute(SCHEMA.format(dim=s.embed_dim))
+
+
+@lru_cache
+def get_pool() -> ConnectionPool:
+    pool = ConnectionPool(
+        get_settings().database_url,
+        min_size=1,
+        max_size=10,
+        configure=register_vector,
+        open=False,
+    )
+    pool.open(wait=True)
+    return pool

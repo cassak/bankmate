@@ -1,0 +1,43 @@
+"""Память диалога в Redis: список сообщений на сессию, с TTL и ограничением длины."""
+
+import json
+from functools import lru_cache
+
+import redis
+
+from bankmate.config import get_settings
+
+
+class ChatMemory:
+    def __init__(self, client: redis.Redis, ttl_seconds: int, max_messages: int):
+        self.r = client
+        self.ttl = ttl_seconds
+        self.max = max_messages
+
+    @staticmethod
+    def _key(session_id: str) -> str:
+        return f"bankmate:chat:{session_id}"
+
+    def load(self, session_id: str) -> list[dict]:
+        return [json.loads(m) for m in self.r.lrange(self._key(session_id), 0, -1)]
+
+    def append(self, session_id: str, *messages: dict) -> None:
+        key = self._key(session_id)
+        pipe = self.r.pipeline()
+        pipe.rpush(key, *(json.dumps(m, ensure_ascii=False) for m in messages))
+        pipe.ltrim(key, -self.max, -1)
+        pipe.expire(key, self.ttl)
+        pipe.execute()
+
+    def clear(self, session_id: str) -> None:
+        self.r.delete(self._key(session_id))
+
+    def ping(self) -> bool:
+        return bool(self.r.ping())
+
+
+@lru_cache
+def get_memory() -> ChatMemory:
+    s = get_settings()
+    client = redis.Redis.from_url(s.redis_url, decode_responses=True)
+    return ChatMemory(client, s.memory_ttl_hours * 3600, s.memory_max_messages)
