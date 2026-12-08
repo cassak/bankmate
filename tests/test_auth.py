@@ -163,3 +163,10 @@ def test_foreign_session_is_hidden(client):
     assert client.post("/chat/resume/stream", json={"session_id": sid, "approved": True},
                        headers=other).status_code == 404  # fmt: skip
     assert client.agent.resumed == []
+
+
+def test_favicon_is_public(client):
+    r = client.get("/favicon.ico")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/png"
+    r = client.get("/static/favicon.svg")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("image/svg+xml")

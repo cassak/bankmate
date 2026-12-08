@@ -467,4 +467,10 @@ def index() -> FileResponse:
     return FileResponse(WEB_DIR / "index.html")
 
 
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon() -> FileResponse:
+    # Для клиентов, которые не читают <link rel="icon"> и запрашивают /favicon.ico напрямую
+    return FileResponse(WEB_DIR / "favicon-32.png", media_type="image/png")
+
+
 app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
