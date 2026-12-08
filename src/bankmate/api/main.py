@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from bankmate import db
+from bankmate import db, telemetry
 from bankmate.agent.client import AgentUnavailableError, get_agent
 from bankmate.agent.graph import AgentEvent
 from bankmate.agent.memory import get_memory
@@ -48,9 +48,12 @@ async def lifespan(_: FastAPI):
     get_agent()  # gRPC-канал к agent-service или граф в процессе (AGENT_GRPC_URL пуст)
     yield
     db.get_pool().close()
+    telemetry.shutdown()
 
 
+telemetry.setup("api")  # до создания пулов БД, Redis и gRPC-канала
 app = FastAPI(title="BankMate API", version="0.6.0", lifespan=lifespan)
+telemetry.instrument_fastapi(app)
 
 
 class LoginRequest(BaseModel):

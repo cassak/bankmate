@@ -29,7 +29,7 @@ from langgraph.config import get_config, get_stream_writer
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
-from bankmate import language, llm
+from bankmate import language, llm, telemetry
 from bankmate.agent import router
 from bankmate.agent import tools as tl
 from bankmate.genbi import prompts as bi
@@ -417,19 +417,19 @@ def build_graph(
         return {"answer": language.UNSUPPORTED_MESSAGE, "hits": []}
 
     g = StateGraph(AgentState)
-    g.add_node("route", route_node)
-    g.add_node("retrieve", retrieve_node)
-    g.add_node("generate", generate_node)
-    g.add_node("chitchat", chitchat_node)
-    g.add_node("unsupported", unsupported_node)
-    g.add_node("sql_generate", sql_generate_node)
-    g.add_node("sql_execute", sql_execute_node)
-    g.add_node("sql_answer", sql_answer_node)
-    g.add_node("sql_failed", sql_failed_node)
-    g.add_node("tools_agent", tools_agent_node)
-    g.add_node("tools_exec", tools_exec_node)
-    g.add_node("approval", approval_node)
-    g.add_node("tools_answer", tools_answer_node)
+    g.add_node("route", telemetry.traced_node("route", route_node))
+    g.add_node("retrieve", telemetry.traced_node("retrieve", retrieve_node))
+    g.add_node("generate", telemetry.traced_node("generate", generate_node))
+    g.add_node("chitchat", telemetry.traced_node("chitchat", chitchat_node))
+    g.add_node("unsupported", telemetry.traced_node("unsupported", unsupported_node))
+    g.add_node("sql_generate", telemetry.traced_node("sql_generate", sql_generate_node))
+    g.add_node("sql_execute", telemetry.traced_node("sql_execute", sql_execute_node))
+    g.add_node("sql_answer", telemetry.traced_node("sql_answer", sql_answer_node))
+    g.add_node("sql_failed", telemetry.traced_node("sql_failed", sql_failed_node))
+    g.add_node("tools_agent", telemetry.traced_node("tools_agent", tools_agent_node))
+    g.add_node("tools_exec", telemetry.traced_node("tools_exec", tools_exec_node))
+    g.add_node("approval", telemetry.traced_node("approval", approval_node))
+    g.add_node("tools_answer", telemetry.traced_node("tools_answer", tools_answer_node))
     g.add_edge(START, "route")
     g.add_conditional_edges(
         "route",
@@ -516,7 +516,10 @@ class AgentEvent:
 
 def _config(thread_id: str | None, actor: str = "") -> dict:
     # actor — сотрудник из JWT шлюза; узлы читают его через get_config() для журналов MCP
-    return {"configurable": {"thread_id": thread_id or str(uuid4()), "actor": actor}}
+    return {
+        "configurable": {"thread_id": thread_id or str(uuid4()), "actor": actor},
+        "callbacks": telemetry.llm_callbacks(),  # спаны вызовов LLM (если трассировка включена)
+    }
 
 
 def _events(graph, payload, config: dict) -> Iterator[AgentEvent]:

@@ -16,6 +16,7 @@ from concurrent import futures
 import grpc
 from grpc_health.v1 import health, health_pb2, health_pb2_grpc
 
+from bankmate import telemetry
 from bankmate.agent.client import to_json
 from bankmate.agent.graph import get_graph, resume_stream, run_stream
 from bankmate.guardrails.guard import install_log_redaction
@@ -74,6 +75,7 @@ def serve(port: int = 50051, workers: int = 8) -> grpc.Server:
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
     install_log_redaction()  # PII в логи не попадает
+    telemetry.setup("agent")  # до создания gRPC-сервера и пулов БД
     server = serve(int(os.environ.get("AGENT_PORT", "50051")))
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -81,6 +83,7 @@ def main() -> None:
     stop.wait()
     log.info("shutting down: finishing active streams (up to 30 s)")
     server.stop(grace=30).wait()
+    telemetry.shutdown()
 
 
 if __name__ == "__main__":

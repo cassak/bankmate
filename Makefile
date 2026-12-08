@@ -38,7 +38,7 @@ eval-tools:        ## Точность выбора инструментов MCP
 	docker compose exec agent python evals/run_tools.py
 
 test: env
-	docker compose run --rm --no-deps api pytest -q
+	docker compose run --rm --no-deps -e OTEL_EXPORTER_OTLP_ENDPOINT= api pytest -q
 
 lint: env
 	docker compose run --rm --no-deps api ruff check src tests evals

@@ -6,6 +6,7 @@
 """
 
 import asyncio
+import contextvars
 import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
@@ -48,7 +49,10 @@ class ToolError(RuntimeError):
 
 
 def _sync(coro):
-    return _executor.submit(asyncio.run, coro).result(timeout=TIMEOUT + 5)
+    # copy_context: в поток уходят contextvars, в т.ч. текущий спан — вызов MCP попадает
+    # в трассу узла графа, а не начинает новую
+    ctx = contextvars.copy_context()
+    return _executor.submit(ctx.run, asyncio.run, coro).result(timeout=TIMEOUT + 5)
 
 
 def _result_payload(result) -> Any:

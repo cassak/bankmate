@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Lint и тесты
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Зависимости
+        run: pip install ".[dev]"
+      - name: gRPC-код из proto
+        run: >
+          python -m grpc_tools.protoc -I proto --python_out=src --grpc_python_out=src
+          --pyi_out=src proto/bankmate/rpc/agent.proto
+      - name: Ruff
+        run: ruff check --output-format github src tests evals
+      - name: Pytest
+        env:
+          PYTHONPATH: src
+          OTEL_EXPORTER_OTLP_ENDPOINT: ""
+        run: pytest -q --junitxml=pytest.xml
+      - name: Отчёт о тестах
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pytest-report
+          path: pytest.xml
+
+  image:
+    name: Образ и сканирование уязвимостей
+    runs-on: ubuntu-latest
+    needs: test
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write # загрузка SARIF в GitHub code scanning
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - name: Сборка runtime-образа
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: runtime
+          tags: bankmate:${{ github.sha }}
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Смоук-тест образа
+        run: |
+          docker run --rm bankmate:${{ github.sha }} sh -c '
+            test "$(id -u)" != 0 &&
+            python -c "import bankmate.api.main, bankmate.agent_service.server, bankmate.mcp_bank.server, bankmate.ingestion.worker"'
+      - name: Trivy — уязвимости образа
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: bankmate:${{ github.sha }}
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          format: sarif
+          output: trivy.sarif
+      - name: Результаты Trivy в Security
+        if: always() && hashFiles('trivy.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy.sarif
+      - name: Trivy — блокирующая проверка (критичные с исправлением)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: bankmate:${{ github.sha }}
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          skip-setup-trivy: true

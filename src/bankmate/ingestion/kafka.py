@@ -7,6 +7,7 @@ from functools import lru_cache
 from confluent_kafka import KafkaException, Producer
 from confluent_kafka.admin import AdminClient, NewTopic
 
+from bankmate import telemetry
 from bankmate.config import get_settings
 from bankmate.ingestion.jobs import DLQ_TOPIC, TOPICS
 
@@ -57,7 +58,9 @@ class Publisher:
                 errors.append(str(err))
 
         with self._lock:  # flush ждёт все сообщения продюсера — сериализуем публикации
-            self.producer.produce(topic, key=key.encode(), value=value, on_delivery=on_delivery)
+            # контекст трассы едет в заголовках: обработка в воркере — продолжение той же трассы
+            self.producer.produce(topic, key=key.encode(), value=value, on_delivery=on_delivery,
+                                  headers=telemetry.kafka_headers())  # fmt: skip
             remaining = self.producer.flush(PUBLISH_TIMEOUT)
         if remaining or errors:
             raise PublishError(errors[0] if errors else "Kafka did not acknowledge the message")

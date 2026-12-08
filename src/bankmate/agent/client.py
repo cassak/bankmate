@@ -15,6 +15,8 @@ from decimal import Decimal
 from functools import lru_cache
 from typing import Protocol
 
+from opentelemetry import propagate
+
 from bankmate.agent.graph import AgentEvent
 
 CHAT_TIMEOUT = 600  # с: ответ на казахском со сменой модели в Ollama — до минуты и больше
@@ -79,6 +81,17 @@ class LocalAgent:
         return self._roundtrip(resume_stream(self.graph, thread_id, approved, actor=actor))
 
 
+def _trace() -> list[tuple[str, str]]:
+    """Контекст трассы в метаданных gRPC (traceparent): agent продолжает трассу шлюза.
+
+    Вручную, а не через GrpcInstrumentorClient: тот оборачивает стрим в генератор без
+    .cancel(), и обрыв соединения клиентом перестал бы останавливать граф на агенте.
+    """
+    carrier: dict[str, str] = {}
+    propagate.inject(carrier)
+    return list(carrier.items())
+
+
 class GrpcAgent:
     def __init__(self, target: str, timeout: float = CHAT_TIMEOUT):
         import grpc
@@ -116,13 +129,13 @@ class GrpcAgent:
             thread_id=thread_id or "",
             actor=actor,
         )
-        return self._events(self.stub.Chat(request, timeout=self.timeout))
+        return self._events(self.stub.Chat(request, timeout=self.timeout, metadata=_trace()))
 
     def resume(self, thread_id, approved, actor=""):
         from bankmate.rpc import agent_pb2
 
         request = agent_pb2.ResumeRequest(thread_id=thread_id, approved=approved, actor=actor)
-        return self._events(self.stub.Resume(request, timeout=self.timeout))
+        return self._events(self.stub.Resume(request, timeout=self.timeout, metadata=_trace()))
 
 
 @lru_cache

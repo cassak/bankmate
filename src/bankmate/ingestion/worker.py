@@ -16,8 +16,9 @@ import signal
 import time
 
 from confluent_kafka import Consumer, KafkaError
+from opentelemetry.trace import SpanKind
 
-from bankmate import db
+from bankmate import db, telemetry
 from bankmate.config import get_settings
 from bankmate.guardrails.guard import install_log_redaction
 from bankmate.ingestion import jobs
@@ -99,6 +100,7 @@ class Worker:
 def run() -> None:
     logging.basicConfig(level=logging.INFO)
     install_log_redaction()  # PII в логи не попадает
+    telemetry.setup("ingestion-worker")
     bootstrap = get_settings().kafka_bootstrap
     if not bootstrap:
         raise SystemExit("KAFKA_BOOTSTRAP is not set")
@@ -135,10 +137,18 @@ def run() -> None:
                 if msg.error().code() != KafkaError._PARTITION_EOF:
                     log.error("kafka error: %s", msg.error())
                 continue
-            worker.handle(msg.value())
+            parent = telemetry.context_from_kafka(msg.headers())
+            with telemetry.tracer.start_as_current_span(
+                f"process {msg.topic()}", context=parent, kind=SpanKind.CONSUMER,
+                attributes={"messaging.system": "kafka", "messaging.destination.name": msg.topic(),
+                            "messaging.kafka.partition": msg.partition(),
+                            "messaging.kafka.offset": msg.offset()},
+            ) as span:  # fmt: skip
+                span.set_attribute("bankmate.job_status", worker.handle(msg.value()))
             consumer.commit(message=msg, asynchronous=False)
     finally:
         consumer.close()  # отдаём партиции группе сразу, а не по таймауту сессии
+        telemetry.shutdown()
         log.info("ingestion-worker stopped")
 
 
