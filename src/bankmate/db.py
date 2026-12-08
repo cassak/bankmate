@@ -34,9 +34,12 @@ CREATE INDEX IF NOT EXISTS chunks_document_idx ON chunks (document_id);
 
 
 def init_schema() -> None:
+    from bankmate.genbi.catalog import ensure_reader_role
+
     s = get_settings()
     with psycopg.connect(s.database_url, autocommit=True) as conn:
         conn.execute(SCHEMA.format(dim=s.embed_dim))
+        ensure_reader_role(conn)
 
 
 @lru_cache

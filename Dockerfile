@@ -14,6 +14,7 @@ RUN pip install -r /tmp/req.txt
 COPY src ./src
 COPY web ./web
 COPY tests ./tests
+COPY evals ./evals
 
 EXPOSE 8000
 CMD ["uvicorn", "bankmate.api.main:app", "--host", "0.0.0.0", "--port", "8000"]

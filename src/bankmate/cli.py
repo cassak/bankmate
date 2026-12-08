@@ -34,14 +34,34 @@ def cmd_ingest(paths: list[str]) -> int:
     return 1 if failed else 0
 
 
+def cmd_load_berka(source: str) -> int:
+    import psycopg
+
+    from bankmate.config import get_settings
+    from bankmate.genbi import berka
+    from bankmate.genbi.catalog import ensure_reader_role
+
+    db.init_schema()
+    print(f"Загружаю датасет Berka из {source} в схему bank…")
+    with psycopg.connect(get_settings().database_url, autocommit=True) as conn:
+        counts = berka.load(conn, Path(source))
+        ensure_reader_role(conn)  # права на только что созданные таблицы
+    print(f"✓ Готово: {sum(counts.values()):,} строк".replace(",", " "))
+    return 0
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="bankmate")
     sub = parser.add_subparsers(dest="cmd", required=True)
     p_ingest = sub.add_parser("ingest", help="Загрузить документы в базу знаний")
     p_ingest.add_argument("paths", nargs="+")
+    p_berka = sub.add_parser("load-berka", help="Загрузить банковский датасет Berka в PostgreSQL")
+    p_berka.add_argument("source", nargs="?", default="data/public/berka")
     args = parser.parse_args()
     if args.cmd == "ingest":
         sys.exit(cmd_ingest(args.paths))
+    if args.cmd == "load-berka":
+        sys.exit(cmd_load_berka(args.source))
 
 
 if __name__ == "__main__":

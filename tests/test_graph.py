@@ -5,6 +5,8 @@ from langchain_core.language_models.fake_chat_models import (
 from langchain_core.messages import AIMessage
 
 from bankmate.agent.graph import build_graph, run, run_stream
+from bankmate.genbi.executor import QueryResult
+from bankmate.genbi.service import QueryError
 from bankmate.rag.store import Hit
 
 HIT = Hit(1, 10, "policy.md", None, "Gold: 1 000 000 ₸ в сутки", 0.9)
@@ -117,3 +119,94 @@ def test_answer_model_is_chosen_by_language():
     g = build_graph(router_llm, {"kk": kk_llm, "ru": ru_llm, "en": ru_llm}, lambda q: [])
     assert run(g, "Сәлем! Қалайсың?", [])["answer"] == "Сәлем! Жақсы, рахмет."
     assert run(g, "Привет! Как дела?", [])["answer"] == "Привет! Всё хорошо."
+
+
+# ---------- GenBI ----------
+
+
+class FakeData:
+    """Подмена GenBI: первая попытка SQL падает (если задано), дальше — успешный результат."""
+
+    def __init__(self, fail_first: QueryError | None = None):
+        self.fail_first = fail_first
+        self.executed: list[str] = []
+
+    def schema(self, question: str = "") -> str:
+        return "TABLE bank.loans (status text)"
+
+    def context(self, sql: str) -> str:
+        return "тестовые данные"
+
+    def summary(self) -> str:
+        return "bank.loans (Loans)"
+
+    def run(self, sql: str) -> QueryResult:
+        self.executed.append(sql)
+        if self.fail_first and len(self.executed) == 1:
+            raise self.fail_first
+        return QueryResult(sql, ["bad_loans"], [[76]], 1, False, None)
+
+
+def _sql_graph(sql_answers: list[str], final: str, data: FakeData):
+    router_llm = FakeListChatModel(responses=['{"route": "sql", "query": "Сколько плохих кредитов?"}'])
+    msgs = [AIMessage(content=f"```sql\n{s}\n```") for s in sql_answers] + [AIMessage(content=final)]
+    answer_llm = GenericFakeChatModel(messages=iter(msgs))
+    return build_graph(router_llm, answer_llm, lambda q: [], data)
+
+
+def test_sql_route_generates_executes_and_answers():
+    data = FakeData()
+    g = _sql_graph(["SELECT count(*) AS bad_loans FROM bank.loans"], "Плохих кредитов: 76.", data)
+    events = list(run_stream(g, "Сколько плохих кредитов?", []))
+    types = [e.type for e in events]
+    assert types[:3] == ["route", "sql_query", "sql"]
+    assert data.executed == ["SELECT count(*) AS bad_loans FROM bank.loans"]
+    assert events[-1].data["answer"] == "Плохих кредитов: 76."
+    assert events[-1].data["sql_result"]["rows"] == [[76]]
+
+
+def test_sql_error_triggers_self_correction():
+    data = FakeData(fail_first=QueryError('column "stat" does not exist', retryable=True))
+    g = _sql_graph(
+        ["SELECT count(*) FROM bank.loans WHERE stat = 'x'", "SELECT count(*) AS bad_loans FROM bank.loans"],
+        "Плохих кредитов: 76.",
+        data,
+    )
+    events = list(run_stream(g, "Сколько плохих кредитов?", []))
+    types = [e.type for e in events]
+    assert types.count("sql_query") == 2
+    assert "sql_error" in types
+    assert len(data.executed) == 2
+    assert events[-1].data["sql_result"] is not None
+
+
+def test_forbidden_sql_is_not_retried():
+    data = FakeData(fail_first=QueryError("Forbidden operation: DELETE", retryable=False))
+    g = _sql_graph(["DELETE FROM bank.loans"], "не должно вызываться", data)
+    state = run(g, "Удали все кредиты", [])
+    assert len(data.executed) == 1
+    assert "только читать" in state["answer"]
+
+
+def test_sql_gives_up_after_max_attempts():
+    class AlwaysFails(FakeData):
+        def run(self, sql):
+            self.executed.append(sql)
+            raise QueryError("syntax error", retryable=True)
+
+    data = AlwaysFails()
+    g = _sql_graph(["SELEC 1", "SELEC 2", "SELEC 3"], "не должно вызываться", data)
+    state = run(g, "Сколько плохих кредитов?", [])
+    assert len(data.executed) == 3
+    assert "Не удалось построить запрос" in state["answer"]
+
+
+def test_sql_route_without_data_service_falls_back_to_rag():
+    g = _graph('{"route": "sql", "query": "x"}', "ответ [1]")
+    assert run(g, "Сколько кредитов?", [])["route"] == "rag"
+
+
+def test_answer_lang_ignored_without_explicit_request():
+    g = _graph('{"route": "chat", "query": "Что такое LCR?", "answer_lang": "en"}', "LCR — это норматив.")
+    route = next(e for e in run_stream(g, "Что такое LCR по Basel III?", []) if e.type == "route")
+    assert route.data["lang"] == "ru"

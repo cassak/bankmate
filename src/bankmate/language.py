@@ -5,6 +5,7 @@
   мультиязычные модели иногда «съезжают» на китайский посреди ответа.
 """
 
+import re
 import unicodedata
 from functools import lru_cache
 from typing import Literal
@@ -46,6 +47,7 @@ _LATIN = {
 _FOREIGN_MIN_CONFIDENCE = 0.5
 _NATIVE_MAX_CONFIDENCE = 0.15
 _MIN_LETTERS = 8
+_MIN_CYRILLIC_WORD = 3
 
 
 @lru_cache
@@ -88,7 +90,10 @@ def detect(text: str) -> Lang | None:
     if _KAZAKH_LETTERS & set(text):
         return "kk"
 
-    alphabet = "cyrillic" if c["cyrillic"] >= c["latin"] else "latin"
+    # Русские и казахские вопросы о банке полны латиницы (LCR, Basel III, KYC, Gold),
+    # поэтому хватает одного кириллического слова, чтобы считать текст кириллическим
+    is_cyrillic = c["cyrillic"] >= _MIN_CYRILLIC_WORD or c["cyrillic"] >= c["latin"]
+    alphabet = "cyrillic" if is_cyrillic else "latin"
     mapping = _CYRILLIC if alphabet == "cyrillic" else _LATIN
     native: Lang = "ru" if alphabet == "cyrillic" else "en"
 
@@ -104,6 +109,19 @@ def detect(text: str) -> Lang | None:
         and letters >= _MIN_LETTERS
     )
     return None if is_foreign else native
+
+
+_LANGUAGE_REQUEST = re.compile(
+    r"(перев[её]д|переведи|на (английск|русск|казахск)|по-(английски|русски|казахски)|"
+    r"translat|in (english|russian|kazakh)|"
+    r"аудар|ағылшынша|орысша|қазақша|ағылшын тілінде|орыс тілінде|қазақ тілінде)",
+    re.IGNORECASE,
+)
+
+
+def asks_for_language(text: str) -> bool:
+    """Пользователь явно просит ответ на определённом языке («переведи», «in English»)."""
+    return bool(_LANGUAGE_REQUEST.search(text))
 
 
 # ---------- проверка ответа ----------
@@ -138,8 +156,12 @@ def matches_language(text: str, lang: Lang) -> bool:
     letters = c["cyrillic"] + c["latin"]
     if letters < 20:  # слишком короткий ответ — не о чем судить
         return True
-    expected = c["latin"] if lang == "en" else c["cyrillic"]
-    if expected / letters < 0.5:
+    # В ru/kk-ответах допустимо много латиницы (south Moravia, LCR, Basel III),
+    # в английском ответе кириллицы почти быть не должно
+    cyrillic_share = c["cyrillic"] / letters
+    if lang == "en" and cyrillic_share > 0.2:
+        return False
+    if lang in ("ru", "kk") and cyrillic_share < 0.25:
         return False
     # Алфавита мало: казахский и русский — оба на кириллице, немецкий и английский — на латинице.
     # На длинном тексте детектор надёжен, поэтому сверяем сам язык.

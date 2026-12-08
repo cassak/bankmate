@@ -16,24 +16,31 @@ from bankmate.language import SUPPORTED
 
 log = logging.getLogger("bankmate.router")
 
-Route = Literal["rag", "chat"]
-ROUTES: set[str] = {"rag", "chat"}
+Route = Literal["rag", "sql", "chat"]
+ROUTES: set[str] = {"rag", "sql", "chat"}
 
 ROUTER_PROMPT = """Ты — маршрутизатор запросов внутреннего ассистента банка BankMate.
 Определи маршрут для ПОСЛЕДНЕГО сообщения пользователя с учётом истории диалога и верни ТОЛЬКО JSON:
-{"route": "<rag|chat>", "query": "<самостоятельный запрос>", "answer_lang": <"kk"|"ru"|"en"|null>}
+{"route": "<rag|sql|chat>", "query": "<самостоятельный запрос>", "answer_lang": <"kk"|"ru"|"en"|null>}
 
 Маршруты:
 - "rag"  — нужен факт из документов: банковские продукты, тарифы, лимиты, регламенты, регуляторика
            (Basel, LCR, KYC, AML), кредиты, риски, термины. Сюда же уточнения к прошлому ответу,
            которым нужны новые факты: «а для Platinum?», «расскажи подробнее», «а какие исключения?».
            Если сомневаешься — выбирай "rag".
+- "sql"  — аналитика по ДАННЫМ банка: посчитать, суммировать, сравнить, найти топ, динамику,
+           конкретного клиента/счёт/кредит. Есть таблицы: {catalog}.
+           Сюда же уточнения к прошлому аналитическому ответу («а по месяцам?», «а только для женщин?»).
+           Отличие от "rag": "rag" — правила, тарифы, определения из документов;
+           "sql" — цифры, которые нужно посчитать по записям в базе.
 - "chat" — разговор без новых фактов: приветствие, «как дела», благодарность, вопрос о самом
            ассистенте («что ты умеешь?»), вопросы и просьбы о самом диалоге или прошлом ответе
            («почему ты так ответил?», «переведи на английский», «сократи», «объясни проще»).
 
 Поле "query": перепиши последнее сообщение так, чтобы оно было понятно без истории
 (раскрой «это», «её», «а для …?», «подробнее»). Сохрани язык пользователя.
+НЕ добавляй условий, которых пользователь не называл (периоды, годы, фильтры, суммы).
+Если сообщение и так понятно без истории — верни его ДОСЛОВНО, на том же языке.
 Для "chat" просто повтори сообщение.
 
 Поле "answer_lang": заполняй, только если пользователь ЯВНО просит ответ на другом языке
@@ -55,6 +62,12 @@ ROUTER_PROMPT = """Ты — маршрутизатор запросов внут
 
 Сообщение: «Привет! Как дела?»
 {"route": "chat", "query": "Привет! Как дела?", "answer_lang": null}
+
+Сообщение: «Сколько кредитов в просрочке?»
+{"route": "sql", "query": "Сколько кредитов в просрочке или дефолте?", "answer_lang": null}
+
+История: user: «Топ-5 районов по числу клиентов» → Сообщение: «а по средней зарплате?»
+{"route": "sql", "query": "Топ-5 районов по средней зарплате", "answer_lang": null}
 
 Сообщение: «What is the LCR?»
 {"route": "rag", "query": "What is the liquidity coverage ratio (LCR)?", "answer_lang": null}
@@ -90,9 +103,14 @@ def parse_decision(raw: str, question: str) -> RouteDecision:
     return RouteDecision(route=route, query=query.strip(), answer_lang=answer_lang)
 
 
-def decide(llm: BaseChatModel, question: str, history: list[dict]) -> RouteDecision:
+DEFAULT_CATALOG = "клиенты, счета, транзакции, кредиты, карты, районы, постоянные поручения"
+
+
+def decide(
+    llm: BaseChatModel, question: str, history: list[dict], catalog: str = DEFAULT_CATALOG
+) -> RouteDecision:
     messages = [
-        {"role": "system", "content": ROUTER_PROMPT},
+        {"role": "system", "content": ROUTER_PROMPT.replace("{catalog}", catalog)},
         {
             "role": "user",
             "content": f"История:\n{_format_history(history)}\n\nСообщение: «{question}»",

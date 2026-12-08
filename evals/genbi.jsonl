@@ -1,0 +1,20 @@
+{"id": "clients_total", "q": "Сколько всего клиентов в банке?", "sql": "SELECT count(*) FROM bank.clients"}
+{"id": "bad_loans", "q": "Сколько кредитов в просрочке или дефолте?", "sql": "SELECT count(*) FROM bank.loans WHERE status IN ('finished_default','running_debt')"}
+{"id": "avg_loan", "q": "Какая средняя сумма кредита?", "sql": "SELECT round(avg(amount), 2) FROM bank.loans"}
+{"id": "top_regions_loans", "q": "Топ-5 регионов по сумме выданных кредитов", "sql": "SELECT d.region, sum(l.amount) FROM bank.loans l JOIN bank.accounts a USING (account_id) JOIN bank.districts d ON d.district_id = a.district_id GROUP BY 1 ORDER BY 2 DESC LIMIT 5"}
+{"id": "cards_by_type", "q": "Сколько карт каждого типа выпущено?", "sql": "SELECT type, count(*) FROM bank.cards GROUP BY 1"}
+{"id": "gold_age", "q": "Средний возраст клиентов с картой gold", "sql": "SELECT round(avg(date_part('year', age(DATE '1999-01-01', c.birth_date)))::numeric, 2) FROM bank.clients c JOIN bank.dispositions d ON d.client_id = c.client_id JOIN bank.cards k ON k.disp_id = d.disp_id WHERE k.type = 'gold'"}
+{"id": "cash_by_year", "q": "Динамика суммы снятий наличных по годам", "sql": "SELECT extract(year FROM trans_date)::int, round(sum(amount), 2) FROM bank.transactions WHERE operation = 'cash_withdrawal' GROUP BY 1 ORDER BY 1"}
+{"id": "accounts_by_freq", "q": "Сколько счетов с каждой частотой выписок?", "sql": "SELECT statement_frequency, count(*) FROM bank.accounts GROUP BY 1"}
+{"id": "female_share", "q": "Какой процент клиентов — женщины?", "sql": "SELECT round(100.0 * avg((gender = 'F')::int), 2) FROM bank.clients"}
+{"id": "top_salary_districts", "q": "Топ-3 района с самой высокой средней зарплатой", "sql": "SELECT name, avg_salary FROM bank.districts ORDER BY avg_salary DESC LIMIT 3"}
+{"id": "loans_1997", "q": "How many loans were granted in 1997?", "sql": "SELECT count(*) FROM bank.loans WHERE granted_date >= DATE '1997-01-01' AND granted_date < DATE '1998-01-01'"}
+{"id": "card_withdrawals_total", "q": "What is the total amount of card withdrawals?", "sql": "SELECT round(sum(amount), 2) FROM bank.transactions WHERE operation = 'card_withdrawal'"}
+{"id": "avg_loan_by_status", "q": "Average loan amount by loan status", "sql": "SELECT status, round(avg(amount), 2) FROM bank.loans GROUP BY 1"}
+{"id": "top_accounts_tx", "q": "Which 5 accounts have the most transactions?", "sql": "SELECT account_id, count(*) FROM bank.transactions GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 5"}
+{"id": "accounts_per_year", "q": "Number of new accounts opened per year", "sql": "SELECT extract(year FROM opened_date)::int, count(*) FROM bank.accounts GROUP BY 1 ORDER BY 1"}
+{"id": "kk_clients_total", "q": "Банктегі клиенттердің жалпы саны қанша?", "sql": "SELECT count(*) FROM bank.clients"}
+{"id": "kk_gold_cards", "q": "Gold карталарының саны қанша?", "sql": "SELECT count(*) FROM bank.cards WHERE type = 'gold'"}
+{"id": "shared_accounts", "q": "Сколько счетов имеют больше одного пользователя (владелец плюс распорядитель)?", "sql": "SELECT count(*) FROM (SELECT account_id FROM bank.dispositions GROUP BY 1 HAVING count(*) > 1) t"}
+{"id": "pension_1998", "q": "Общая сумма пенсионных поступлений за 1998 год", "sql": "SELECT round(sum(amount), 2) FROM bank.transactions WHERE purpose = 'pension' AND trans_date >= DATE '1998-01-01' AND trans_date < DATE '1999-01-01'"}
+{"id": "max_unemployment", "q": "В каком районе самый высокий уровень безработицы в 1996 году?", "sql": "SELECT name, unemployment_rate_1996 FROM bank.districts ORDER BY unemployment_rate_1996 DESC LIMIT 1"}

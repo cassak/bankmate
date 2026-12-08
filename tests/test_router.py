@@ -14,7 +14,7 @@ def test_parse_json_wrapped_in_text():
 
 
 def test_unknown_route_falls_back_to_rag():
-    assert parse_decision('{"route": "sql", "query": "x"}', "x").route == "rag"
+    assert parse_decision('{"route": "tools", "query": "x"}', "x").route == "rag"
 
 
 def test_garbage_falls_back_to_original_question():

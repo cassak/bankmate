@@ -13,21 +13,24 @@
   <button type="button" id="new-chat" class="new-chat">+ Новый диалог</button>
 
   <label class="drop" id="drop">
-    <input type="file" id="file" multiple accept=".pdf,.docx,.md,.txt" hidden>
-    <strong>Загрузить документы</strong>
-    <span class="muted">PDF, DOCX, MD, TXT — перетащите сюда или нажмите</span>
+    <input type="file" id="file" multiple accept=".pdf,.docx,.md,.txt,.csv,.xlsx" hidden>
+    <strong>Загрузить файлы</strong>
+    <span class="muted">Документы: PDF, DOCX, MD, TXT<br>Таблицы для аналитики: CSV, XLSX</span>
   </label>
   <div id="upload-status" class="muted"></div>
 
   <h2>База знаний</h2>
   <ul id="docs"></ul>
+
+  <h2>Данные для аналитики</h2>
+  <ul id="datasets"></ul>
 </aside>
 
 <main>
   <div id="messages">
     <div class="empty" id="empty">
       <p>Задайте вопрос по загруженным документам.</p>
-      <p class="muted">Например: «Какой лимит снятия наличных по карте Gold?», а затем «а для Platinum?»</p>
+      <p class="muted">По документам: «Какой лимит снятия наличных по карте Gold?»<br>По данным банка: «Топ-5 регионов по сумме кредитов в просрочке»</p>
     </div>
   </div>
   <form id="ask">
@@ -36,6 +39,7 @@
   </form>
 </main>
 
+<script src="/static/genbi.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

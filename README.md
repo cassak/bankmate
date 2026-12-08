@@ -2,7 +2,7 @@
 
 Pet-проект: AI-ассистент для сотрудников банка на **локальных LLM**. Работает только на публичных данных или на ваших собственных файлах.
 
-**Статус: этап 2 из 6 — LangGraph-агент над RAG, память в Redis.** Дальше по плану: GenBI (text-to-SQL на банковском датасете Berka), MCP-сервер банковских систем, Kafka + gRPC микросервисы, Helm/CI/evals.
+**Статус: этап 3 из 6 — GenBI (вопросы к данным банка на естественном языке).** Дальше по плану: MCP-сервер банковских систем, Kafka + gRPC микросервисы, Helm/CI/evals.
 
 ## Что умеет сейчас
 - Загрузка PDF / DOCX / MD / TXT (drag-and-drop в веб-чате, через API или CLI), дедупликация по SHA-256.
@@ -13,6 +13,25 @@ Pet-проект: AI-ассистент для сотрудников банка
   уточняющие вопросы в самостоятельные («а для Platinum?» → «Лимит снятия наличных по карте Platinum»).
 - **Память диалога в Redis** (TTL 24 ч, последние 20 сообщений): история переживает перезагрузку страницы.
 - Стриминг шагов агента (SSE): маршрут → найденные источники → токены ответа.
+
+## GenBI: вопросы к данным → SQL → таблица и график
+- **Данные**: реальный анонимизированный датасет чешского банка Berka (PKDD'99): 5 369 клиентов,
+  4 500 счетов, 1 056 320 транзакций, 682 кредита, 892 карты, 77 районов (1993–1998, CZK).
+  Загрузчик переводит чешские коды в понятную схему `bank` с комментариями к каждой колонке.
+- **Свои таблицы**: CSV/XLSX из чата → схема `uploads` (типы, транслитерация заголовков,
+  допустимые значения категорий — автоматически). Пример: UCI Bank Marketing (45 211 строк).
+- **Агент**: вопрос → SQL (LLM видит схему из комментариев PostgreSQL) → проверка → выполнение →
+  вывод на языке вопроса + таблица, график (SVG) и SQL. При ошибке — до 3 попыток самоисправления
+  по тексту ошибки.
+- **Безопасность** (два рубежа):
+  1. валидатор на sqlglot: один SELECT, только схемы `bank`/`uploads`, без DML/DDL и опасных
+     функций, автоматический LIMIT; проверка значений категорий («'pension' есть в `purpose`,
+     а не в `operation`») — превращает тихий пустой результат в исправимую ошибку;
+  2. роль PostgreSQL `bankmate_reader`: только SELECT, read-only транзакции, таймаут 15 с.
+- **Детерминированные итоги**: максимум/минимум/сумму считает код, а не LLM («в уме» 7B-модели
+  ошибаются, сравнивая числа).
+- **Eval**: 20 вопросов (ru/en/kk) с эталонным SQL, сравнение по результату выполнения:
+  `make eval-genbi` → **100% execution accuracy** (qwen2.5:7b + gemma3:12b для kk).
 
 ## Языки: казахский, русский, английский
 - **Язык вопроса** определяется до вызова LLM (lingua + алфавит). На других языках
@@ -53,8 +72,9 @@ ollama pull gemma3:12b          # для ответов на казахском 
 
 # 2. Запуск
 make up            # создаст .env из .env.example, поднимет Postgres + API
-make data          # скачает публичные документы в data/public/docs
+make data          # скачает документы, датасет Berka и UCI Bank Marketing в data/public
 make ingest        # проиндексирует их + data/samples
+make load-bank     # загрузит банковский датасет Berka в PostgreSQL (≈10 с)
 
 open http://localhost:8000          # веб-чат
 open http://localhost:8000/docs     # Swagger
@@ -67,6 +87,8 @@ open http://localhost:8000/docs     # Swagger
 |---|---|
 | EBA/GL/2020/06 (PDF, ~100 стр.) | Руководство Европейского банковского регулятора по выдаче и мониторингу кредитов |
 | Wikipedia RU/EN (CC BY-SA) | Basel III, LCR, KYC, кредитный риск, отмывание денег |
+| Berka / PKDD'99 (Web Archive, SHA-256) | Данные чешского банка для GenBI: ≈1 млн транзакций |
+| UCI Bank Marketing (CC BY 4.0) | 45 211 клиентов — пример своей таблицы для загрузки |
 | `data/samples/sample_card_policy.md` | Вымышленный регламент по картам — для вопросов про лимиты/тарифы |
 | Ваши файлы | Любые PDF/DOCX/MD/TXT — перетащите в чат |
 
@@ -80,6 +102,13 @@ open http://localhost:8000/docs     # Swagger
 - «Что такое KYC?» → «расскажи подробнее» → «переведи последний ответ на английский».
 - Казахский: «Gold картасы бойынша тәуліктік қолма-қол ақша алу лимиті қандай?» → «ал Platinum үшін ше?»
 - «Hallo, wie geht's?» → отказ: поддерживаются только kk/ru/en.
+- Аналитика: «Топ-5 регионов по сумме выданных кредитов» → «а по количеству клиентов?»
+- «Динамика суммы снятий наличных по годам» → линейный график.
+- «Средний возраст клиентов с картой gold», «Сколько кредитов в просрочке или дефолте?»
+- Казахский: «Gold карталарының саны қанша?»
+- Перетащите `data/public/uci/bank_marketing.csv` в чат → «Доля согласившихся на депозит в
+  bank_marketing по профессиям, топ-5».
+- «Удали все кредиты» → отказ: доступ только на чтение.
 
 Конкретный диалог можно открыть по ссылке `http://localhost:8000/?session=<id>`.
 
@@ -90,7 +119,10 @@ open http://localhost:8000/docs     # Swagger
 | GET | `/documents` | список документов |
 | DELETE | `/documents/{id}` | удалить |
 | POST | `/chat` | `{"question": "...", "session_id": null}` → ответ, маршрут, запрос, источники, `session_id` |
-| POST | `/chat/stream` | то же, SSE: `session` → `route` → `sources` → `token`… [`reset` → `token`…] → `done` |
+| POST | `/chat/stream` | то же, SSE: `session` → `route` → `sources` или `sql_query`→[`sql_error`→`sql_query`]→`sql` → `token`… [`reset` → `token`…] → `done` |
+| POST | `/datasets` | загрузить таблицу CSV/XLSX для аналитики |
+| GET | `/datasets` | таблицы для аналитики (`bank.*`, `uploads.*`) |
+| DELETE | `/datasets/{table}` | удалить загруженную таблицу |
 | GET | `/sessions/{id}/messages` | история диалога из Redis |
 | DELETE | `/sessions/{id}` | очистить диалог |
 | GET | `/health` | проверка БД |
@@ -102,7 +134,8 @@ curl -s localhost:8000/chat -H 'Content-Type: application/json' -d '{"question":
 
 ## Разработка
 ```bash
-make test    # pytest в контейнере
+make test        # pytest в контейнере
+make eval-genbi  # точность GenBI на эталонных вопросах
 make lint    # ruff
 make reset   # удалить базу знаний (нужно при смене EMBED_DIM)
 ```
@@ -116,9 +149,12 @@ src/bankmate/
   agent/           graph.py (LangGraph, защита от дрейфа), router.py, memory.py (Redis)
   db.py            схема и пул соединений
   rag/             parsers, chunker, store (гибридный поиск), ingest, answer (промпты)
+  genbi/           berka (загрузчик), catalog (схема, роль), sql_guard, executor, chart,
+                   prompts, uploads (CSV/XLSX), service
   api/main.py      FastAPI
   cli.py           python -m bankmate.cli ingest <пути>
-web/               веб-чат
+web/               веб-чат (app.js, genbi.js — таблицы и графики)
+evals/             genbi.jsonl + run_genbi.py
 scripts/           загрузка публичных данных
 tests/
 ```

@@ -10,6 +10,10 @@ class Settings(BaseSettings):
     database_url: str = "postgresql://bankmate:bankmate@localhost:5432/bankmate"
     redis_url: str = "redis://localhost:6379/0"
 
+    # GenBI: сгенерированный SQL выполняется от роли только для чтения
+    genbi_reader_password: str = "reader"
+    genbi_database_url: str = "postgresql://bankmate_reader:reader@localhost:5432/bankmate"
+
     # Память диалога
     memory_ttl_hours: int = 24
     memory_max_messages: int = 20

@@ -23,18 +23,55 @@ async function loadDocs() {
   }
 }
 
+// ---------- таблицы для аналитики ----------
+async function loadDatasets() {
+  const tables = await (await fetch("/datasets")).json();
+  $("datasets").innerHTML = "";
+  if (!tables.length) $("datasets").innerHTML = '<li class="muted">Нет данных — make load-bank</li>';
+  for (const t of tables) {
+    const li = document.createElement("li");
+    const name = document.createElement("span");
+    name.textContent = t.table;
+    name.title = `${t.comment ?? ""}\n≈${t.rows.toLocaleString("ru-RU")} строк, ${t.columns} колонок`;
+    li.append(name);
+    if (t.deletable) {
+      const del = document.createElement("button");
+      del.textContent = "✕";
+      del.title = "Удалить таблицу";
+      del.onclick = async () => {
+        if (!confirm(`Удалить таблицу «${t.table}»?`)) return;
+        await fetch(`/datasets/${encodeURIComponent(t.table)}`, { method: "DELETE" });
+        loadDatasets();
+      };
+      li.append(del);
+    } else {
+      const rows = document.createElement("small");
+      rows.className = "rows";
+      rows.textContent = t.rows >= 1000 ? `${Math.round(t.rows / 1000)}K` : t.rows;
+      li.append(rows);
+    }
+    $("datasets").append(li);
+  }
+}
+
+const isTable = (name) => /\.(csv|xlsx)$/i.test(name);
+
 async function upload(files) {
   for (const file of files) {
-    $("upload-status").textContent = `Индексирую ${file.name}…`;
+    const table = isTable(file.name);
+    $("upload-status").textContent = table ? `Загружаю таблицу ${file.name}…` : `Индексирую ${file.name}…`;
     const body = new FormData();
     body.append("file", file);
-    const res = await fetch("/documents", { method: "POST", body });
+    const res = await fetch(table ? "/datasets" : "/documents", { method: "POST", body });
     const data = await res.json();
-    $("upload-status").textContent = res.ok
-      ? (data.duplicate ? `${file.name}: уже загружен` : `${file.name}: ${data.chunks} чанков`)
-      : `${file.name}: ${data.detail}`;
+    if (!res.ok) $("upload-status").textContent = `${file.name}: ${data.detail}`;
+    else if (table) $("upload-status").textContent =
+      `${file.name} → ${data.table}: ${data.rows.toLocaleString("ru-RU")} строк. Спросите о ней в чате!`;
+    else $("upload-status").textContent =
+      data.duplicate ? `${file.name}: уже загружен` : `${file.name}: ${data.chunks} чанков`;
   }
   loadDocs();
+  loadDatasets();
 }
 
 const drop = $("drop");
@@ -51,6 +88,7 @@ const emptyHTML = $("messages").innerHTML;
 
 const ROUTES = {
   rag: { label: "По документам", status: "Ищу в документах…" },
+  sql: { label: "Аналитика", status: "Составляю запрос к данным…" },
   chat: { label: "Диалог", status: "Думаю…" },
   unsupported: { label: "Язык не поддерживается", status: "…" },
 };
@@ -128,6 +166,7 @@ async function loadSession() {
     if (m.role === "assistant") {
       if (m.route) setRoute(el, m.route);
       renderSources(el, m.sources);
+      renderSqlResult(el, m.sql);
     }
   }
 }
@@ -147,7 +186,7 @@ async function ask(question) {
   const body = el.querySelector(".body");
   body.classList.add("status");
   body.textContent = "Анализирую вопрос…";
-  let answer = "", sources = [];
+  let answer = "", sources = [], sqlResult = null;
 
   const res = await fetch("/chat/stream", {
     method: "POST",
@@ -178,6 +217,15 @@ async function ask(question) {
       } else if (event === "route") {
         setRoute(el, data.route, data.query);
         body.textContent = ROUTES[data.route]?.status ?? "…";
+      } else if (event === "sql_query") {
+        body.textContent = data.attempt > 1
+          ? `Исправляю запрос (попытка ${data.attempt})…`
+          : "Выполняю запрос к данным…";
+      } else if (event === "sql_error") {
+        body.textContent = `Ошибка запроса: ${data.error}`;
+      } else if (event === "sql") {
+        sqlResult = data;
+        body.textContent = `Получено строк: ${data.row_count}. Формулирую вывод…`;
       } else if (event === "sources") {
         sources = data;
         body.textContent = `Найдено фрагментов: ${data.length}. Формирую ответ…`;
@@ -197,6 +245,7 @@ async function ask(question) {
     }
   }
   renderSources(el, sources);
+  renderSqlResult(el, sqlResult);
 }
 
 $("ask").onsubmit = async (e) => {
@@ -213,4 +262,5 @@ $("question").onkeydown = (e) => {
 $("new-chat").onclick = newChat;
 
 loadDocs();
+loadDatasets();
 loadSession();

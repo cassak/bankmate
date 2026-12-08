@@ -14,6 +14,7 @@ from bankmate import db
 from bankmate.agent import graph as agent
 from bankmate.agent.memory import get_memory
 from bankmate.config import get_settings
+from bankmate.genbi import catalog, uploads
 from bankmate.rag import store
 from bankmate.rag.ingest import EmptyDocumentError, ingest_file
 from bankmate.rag.parsers import UnsupportedFileError
@@ -55,6 +56,10 @@ class ChatResponse(BaseModel):
     query: str
     answer: str
     sources: list[Source]
+    sql: dict | None = None  # GenBI: {sql, columns, rows, row_count, truncated, chart}
+
+
+MEMORY_SQL_ROWS = 50  # в истории храним усечённый результат — для перерисовки после перезагрузки
 
 
 def _sources(hits: list[Hit]) -> list[Source]:
@@ -71,17 +76,23 @@ def _sources(hits: list[Hit]) -> list[Source]:
     ]
 
 
-def _save_turn(sid: str, question: str, answer: str, route: str, sources: list[Source]) -> None:
-    get_memory().append(
-        sid,
-        {"role": "user", "content": question},
-        {
-            "role": "assistant",
-            "content": answer,
-            "route": route,
-            "sources": [s.model_dump() for s in sources],
-        },
-    )
+def _save_turn(
+    sid: str,
+    question: str,
+    answer: str,
+    route: str,
+    sources: list[Source],
+    sql_result: dict | None = None,
+) -> None:
+    assistant = {
+        "role": "assistant",
+        "content": answer,
+        "route": route,
+        "sources": [s.model_dump() for s in sources],
+    }
+    if sql_result:
+        assistant["sql"] = {**sql_result, "rows": sql_result["rows"][:MEMORY_SQL_ROWS]}
+    get_memory().append(sid, {"role": "user", "content": question}, assistant)
 
 
 @app.get("/health")
@@ -118,6 +129,43 @@ def remove_document(doc_id: int) -> None:
         raise HTTPException(404, "Документ не найден")
 
 
+# ---------- таблицы для аналитики (GenBI) ----------
+
+
+@app.post("/datasets", status_code=201)
+def upload_dataset(file: UploadFile) -> dict:
+    data = file.file.read()
+    if len(data) > get_settings().max_upload_mb * 1024 * 1024:
+        raise HTTPException(413, "Файл слишком большой")
+    try:
+        with db.get_pool().connection() as conn:
+            info = uploads.load_dataset(conn, file.filename or "dataset.csv", data)
+    except uploads.DatasetError as e:
+        raise HTTPException(422, str(e)) from e
+    return info.__dict__
+
+
+@app.get("/datasets")
+def list_datasets() -> list[dict]:
+    return [
+        {
+            "table": t.qualified,
+            "comment": t.comment,
+            "rows": t.rows,
+            "columns": len(t.columns),
+            "deletable": t.schema == uploads.SCHEMA,
+        }
+        for t in catalog.load_tables()
+    ]
+
+
+@app.delete("/datasets/{table}", status_code=204)
+def delete_dataset(table: str) -> None:
+    with db.get_pool().connection() as conn:
+        if not uploads.drop_dataset(conn, table):
+            raise HTTPException(404, "Таблица не найдена (удалять можно только загруженные)")
+
+
 # ---------- сессии ----------
 
 
@@ -140,13 +188,15 @@ def chat(req: ChatRequest) -> ChatResponse:
     history = get_memory().load(sid)
     state = agent.run(agent.get_graph(), req.question, history)
     sources = _sources(state.get("hits", []))
-    _save_turn(sid, req.question, state["answer"], state["route"], sources)
+    sql_result = state.get("sql_result")
+    _save_turn(sid, req.question, state["answer"], state["route"], sources, sql_result)
     return ChatResponse(
         session_id=sid,
         route=state["route"],
         query=state["query"],
         answer=state["answer"],
         sources=sources,
+        sql=sql_result,
     )
 
 
@@ -156,7 +206,8 @@ def _sse(event: str, data) -> str:
 
 @app.post("/chat/stream")
 def chat_stream(req: ChatRequest) -> StreamingResponse:
-    """SSE: session → route → [sources] → token… [reset → token…] → done (или error)."""
+    """SSE: session → route → [sources | sql_query → (sql_error → sql_query)… → sql]
+    → token… [reset → token…] → done (или error)."""
     sid = str(req.session_id or uuid4())
     history = get_memory().load(sid)
 
@@ -170,13 +221,17 @@ def chat_stream(req: ChatRequest) -> StreamingResponse:
                     yield _sse("route", ev.data)
                 elif ev.type == "sources":
                     yield _sse("sources", [s.model_dump() for s in _sources(ev.data)])
+                elif ev.type in ("sql_query", "sql_error", "sql"):
+                    yield _sse(ev.type, ev.data)
                 elif ev.type == "token":
                     yield _sse("token", ev.data)
                 elif ev.type == "reset":  # перегенерация из-за смены языка — клиент стирает текст
                     yield _sse("reset", None)
                 elif ev.type == "done":
                     sources = _sources(ev.data["hits"])
-                    _save_turn(sid, req.question, ev.data["answer"], route, sources)
+                    _save_turn(
+                        sid, req.question, ev.data["answer"], route, sources, ev.data["sql_result"]
+                    )
         except Exception as e:  # ошибка посреди стрима — отдаём клиенту, а не рвём соединение
             log.exception("agent stream failed")
             yield _sse("error", str(e))

@@ -10,6 +10,8 @@ from bankmate.language import cut_at_foreign_script, detect, has_foreign_script,
         ("Привет! как дела?", "ru"),
         ("Какой лимит снятия наличных по карте Gold?", "ru"),
         ("Что такое KYC?", "ru"),
+        ("Что такое LCR по Basel III?", "ru"),
+        ("Gold vs Platinum: в чём разница?", "ru"),
         ("Сәлем! Қалайсың?", "kk"),
         ("Gold картасы бойынша лимит қандай?", "kk"),
         ("Сен кімсің және не істей аласың", "kk"),
@@ -68,3 +70,22 @@ def test_matches_language_rejects_other_latin_language_for_english():
     de = "Hallo! Ich hoffe, es geht dir gut. Wie kann ich dir heute helfen?"
     assert not matches_language(de, "en")
     assert matches_language("Hello! I hope you are doing well. How can I help you today?", "en")
+
+
+def test_asks_for_language():
+    from bankmate.language import asks_for_language
+
+    for q in ["переведи на английский", "Ответь по-казахски", "in English please", "Translate it",
+              "Ағылшынша жауап бер", "орыс тілінде айт"]:
+        assert asks_for_language(q), q
+    for q in ["Что такое LCR по Basel III?", "What is KYC?", "Gold картасының лимиті"]:
+        assert not asks_for_language(q), q
+
+
+def test_russian_answer_with_many_latin_names_is_still_russian():
+    text = (
+        "Лидер — south Moravia (19 678 848 крон), затем north Moravia (18 081 312 крон), "
+        "central Bohemia и east Bohemia."
+    )
+    assert matches_language(text, "ru")
+    assert not matches_language(text, "en")
