@@ -30,9 +30,22 @@ spec:
           ports: [{ name: grpc, containerPort: 50051 }]
           envFrom: [{ configMapRef: { name: {{ .Release.Name }}-config } }]
           env:
+            {{- include "bankmate.tlsEnv" . | nindent 12 }}
             {{- include "bankmate.dbEnv" . | nindent 12 }}
             {{- include "bankmate.secretEnv" (dict "root" . "key" "MCP_BANK_TOKEN") | nindent 12 }}
-          # Стандартный gRPC health-check (grpc.health.v1) — встроенная проба Kubernetes
+          # gRPC health-check (grpc.health.v1). Встроенная grpc-проба Kubernetes не умеет
+          # предъявлять клиентский сертификат, поэтому с mTLS — exec-проба с сертификатом агента
+          {{- if .Values.tls.enabled }}
+          readinessProbe:
+            exec: { command: ["python", "-m", "bankmate.agent_service.health"] }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            exec: { command: ["python", "-m", "bankmate.agent_service.health"] }
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 5
+          {{- else }}
           readinessProbe:
             grpc: { port: 50051 }
             periodSeconds: 10
@@ -40,9 +53,10 @@ spec:
             grpc: { port: 50051 }
             initialDelaySeconds: 30
             periodSeconds: 20
+          {{- end }}
           resources: {{- toYaml .Values.agent.resources | nindent 12 }}
-          {{- include "bankmate.tmpMount" . | nindent 10 }}
-      {{- include "bankmate.tmpVolume" . | nindent 6 }}
+          {{- include "bankmate.tmpMount" (dict "root" . "tls" "agent") | nindent 10 }}
+      {{- include "bankmate.tmpVolume" (dict "root" . "tls" "agent") | nindent 6 }}
 ---
 apiVersion: v1
 kind: Service

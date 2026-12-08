@@ -2,7 +2,9 @@
 
 Pet-проект: AI-ассистент для сотрудников банка на **локальных LLM**. Работает только на публичных данных или на ваших собственных файлах.
 
-**Статус: этап 5 из 6 — микросервисы: gRPC, Kafka, провайдеры LLM.** Дальше по плану: Helm/Kubernetes, CI, трейсинг, guardrails.
+**Статус: этапы 1–6 готовы** — RAG, LangGraph-агент, GenBI, MCP с подтверждением человеком,
+микросервисы (gRPC, Kafka), production-обвязка (роли и аудит, guardrails, трассировка, CI,
+Helm/Kubernetes, mTLS).
 
 ## Что умеет сейчас
 - Загрузка PDF / DOCX / MD / TXT (drag-and-drop в веб-чате, через API или CLI), дедупликация по SHA-256.
@@ -69,7 +71,12 @@ Pet-проект: AI-ассистент для сотрудников банка
   должна сначала найти настоящий id.
 - **Eval**: 14 сценариев (ru/en/kk; чтение, тикеты, блокировка, несуществующий клиент) —
   маршрут, инструмент, аргументы и наличие подтверждения: `make eval-tools` → **100%**.
-- Сервер можно подключить и к другим MCP-клиентам, например к Claude Code (токен — из `.env`):
+- В каждый вызов агент передаёт в `_meta` сотрудника из JWT: сервер записывает его в
+  `created_by` тикета/блокировки и в журнал доступа `ops.access_log` (кто какие данные клиента
+  запрашивал; роль сервера может туда только писать).
+- Сервер работает по HTTPS с обязательным клиентским сертификатом (mTLS, см. ниже). Чтобы
+  подключить его к MCP-клиенту без клиентских сертификатов (например, к Claude Code), запустите
+  `mcp-bank` без переменных `TLS_*` и используйте Bearer-токен из `.env`:
   `claude mcp add --transport http bankmate-bank http://localhost:8100/mcp --header "Authorization: Bearer <MCP_BANK_TOKEN>"`.
 
 ## Языки: казахский, русский, английский
@@ -92,15 +99,57 @@ Pet-проект: AI-ассистент для сотрудников банка
 | gemma3:12b | ✅ | ✅ | 7–30 с |
 - Провайдер-абстракция LLM: Ollama / OpenAI / Azure OpenAI переключаются через `.env`.
 
+## Безопасность
+- **Вход и роли** (JWT HS256, пароли — scrypt, не больше 5 неудачных попыток за 5 минут):
+
+  | Роль | Может |
+  |---|---|
+  | `analyst` | чат: документы, аналитика, чтение данных клиентов |
+  | `operator` | + загрузка и удаление файлов, подтверждение обычных действий (тикет) |
+  | `supervisor` | + подтверждение необратимых действий (блокировка карты), журнал аудита |
+
+  Отклонить действие может любой владелец диалога; права проверяет сервер, веб-чат лишь
+  прячет недоступные кнопки. Диалоги и задачи загрузки принадлежат сотруднику: чужие — `404`.
+  Демо-пользователи `analyst`, `operator`, `supervisor`, пароль — `DEMO_PASSWORD` из `.env`.
+- **Аудит**: входы и неудачные попытки, загрузки и удаления, подтверждения, отказы и попытки
+  без прав, результат действий — в таблице `audit_log`. Изменить, удалить или очистить её
+  нельзя даже владельцу базы (триггеры). Просмотр — `GET /audit` (супервайзер).
+- **Персональные данные (PII)**: номера карт (проверка Луна), ИИН (контрольный разряд), IBAN
+  (mod-97), телефоны и e-mail заменяются метками `[CARD_1]` до отправки в модель и
+  восстанавливаются в ответе и в аргументах действий. `PII_MASKING=auto` — маскировать только
+  для внешних провайдеров (OpenAI/Azure): с локальной моделью данные не покидают периметр.
+  В логах всех сервисов PII маскируются всегда.
+- **Prompt injection**: фрагменты документов с «инструкциями для ИИ» (ru/en/kk, разметка чатов)
+  не попадают в контекст, в чате — предупреждение; такие фразы вырезаются и из ответов
+  банковских систем; в промптах данные помечены как данные. Даже обманутая модель не может
+  изменить данные без человека, выполнить не-SELECT SQL или подставить несуществующий id.
+- **mTLS между сервисами**: шлюз → агент (gRPC) и агент → mcp-bank (HTTPS) — с взаимной проверкой
+  сертификатов внутреннего CA; агент принимает вызовы только от сертификата шлюза (`CN=api`).
+  Сертификаты выпускает `make certs` (`deploy/certs`, в git не попадает), в Kubernetes —
+  Secret'ы в формате cert-manager. Без клиентского сертификата соединение не устанавливается.
+- **Kubernetes**: NetworkPolicy (входящие запрещены, каждому сервису — только нужные
+  источники), поды не от root, файловая система только для чтения, без привилегий,
+  каждому сервису монтируется только его ключ.
+- **Цепочка поставки**: Trivy в CI (падает на критичных уязвимостях с исправлением),
+  Dependabot, образ без dev-зависимостей.
+
+## Наблюдаемость
+OpenTelemetry → Jaeger (http://localhost:16686). Один вопрос — одна трасса через все сервисы:
+`api` (HTTP) → gRPC → `agent` (узлы графа, вызовы LLM) → MCP → `mcp-bank` → SQL; загрузка —
+`api` → Kafka (контекст в заголовках) → `ingestion-worker`. У вызовов модели — модель, токены,
+длительность (по семантике OpenTelemetry GenAI); текст промптов и параметры SQL в трассы не
+пишутся. По трассе видно, например, что выбор маршрута занимает ~60% времени ответа.
+Без `OTEL_EXPORTER_OTLP_ENDPOINT` трассировка выключена.
+
 ## Архитектура
 ```
-                       ┌──────────── gRPC (стрим событий) ───────────┐
+                       ┌──────── gRPC + mTLS (стрим событий) ────────┐
 web-чат ──SSE/REST──► api (шлюз, FastAPI)                        agent (LangGraph)
                        │  сессии, история ─► Redis                  START → route ─┬─ rag   → retrieve → generate
                        │  статусы задач ──► Redis                                  ├─ sql   → sql_generate ⇄ execute → answer
                        │                                                           ├─ tools → agent ⇄ exec ⇄ approval ⏸
                        │ загрузка файла:                                           └─ chat  → chitchat
-                       │  файл ─► PostgreSQL (claim check)           │ MCP (HTTP + Bearer)   │ checkpointer
+                       │  файл ─► PostgreSQL (claim check)           │ MCP (HTTPS + mTLS)    │ checkpointer
                        │  событие ─► Kafka (Redpanda) ─┐             ▼                       ▼
                        │                               │          mcp-bank ──► PostgreSQL: bank.* (чтение), ops.*
                        ▼                               ▼
@@ -108,6 +157,7 @@ web-чат ──SSE/REST──► api (шлюз, FastAPI)                      
                                             parse → chunk → embed ──► PostgreSQL + pgvector
                                             CSV/XLSX ──► uploads.*        ошибки ──► DLQ
 LLM и эмбеддинги: Ollama / OpenAI / Azure OpenAI / OpenAI-совместимые (vLLM, TGI, HF TEI) — через .env
+Трассы всех сервисов ──OTLP──► Jaeger
 ```
 
 | Сервис | Роль | Протокол |
@@ -117,7 +167,8 @@ LLM и эмбеддинги: Ollama / OpenAI / Azure OpenAI / OpenAI-совме�
 | `ingestion-worker` | парсинг, чанкинг, эмбеддинги, загрузка таблиц | Kafka consumer |
 | `mcp-bank` | mock банковских систем | MCP :8100 |
 | `redpanda` | брокер событий (Kafka API) | Kafka :9092 |
-| `postgres`, `redis` | данные, векторы, checkpointer / сессии, статусы | |
+| `postgres`, `redis` | данные, векторы, checkpointer, аудит / сессии, статусы | |
+| `jaeger` | трассы (OTLP) | UI :16686 |
 
 ## Микросервисы: gRPC и Kafka
 - **gRPC шлюз ↔ агент** (`proto/bankmate/rpc/agent.proto`): server-streaming `Chat` и `Resume`
@@ -154,15 +205,29 @@ ollama pull qwen2.5:7b && ollama pull bge-m3
 ollama pull gemma3:12b          # для ответов на казахском (можно отключить: LLM_MODEL_KK=)
 
 # 2. Запуск
-make up            # создаст .env (и токен MCP), поднимет все сервисы: api, agent, ingestion-worker,
-                   # mcp-bank, Redpanda, Postgres, Redis
+make up            # создаст .env (токен MCP, JWT-секрет, пароль демо-пользователей),
+                   # выпустит сертификаты mTLS и поднимет все сервисы
 make data          # скачает документы, датасет Berka и UCI Bank Marketing в data/public
 make ingest        # проиндексирует их + data/samples
 make load-bank     # загрузит банковский датасет Berka в PostgreSQL (≈10 с)
 
-open http://localhost:8000          # веб-чат
+open http://localhost:8000          # веб-чат: вход analyst / operator / supervisor
+grep DEMO_PASSWORD .env             # пароль демо-пользователей
 open http://localhost:8000/docs     # Swagger
+open http://localhost:16686         # трассы (Jaeger)
 ```
+
+### В Kubernetes (kind)
+```bash
+make kind-deploy   # кластер kind, секреты из .env и deploy/certs, образ, helm install, helm test
+open http://localhost:8080
+make kind-down     # удалить кластер
+```
+Чарт `deploy/helm/bankmate`: `api`, `agent`, `mcp-bank`, `ingestion-worker` + для локального
+кластера postgres, redis, redpanda, jaeger (`infra.enabled=false` — управляемые сервисы по
+адресам из values). Пробы готовности, init-контейнер ждёт зависимости, PDB и HPA, секреты
+через `existingSecret` (Vault / External Secrets), `tls.enabled` — mTLS, `helm test` проверяет
+`/health`. Нужны `kind` и `helm` (ставятся в `~/.local/bin`), Ollama на хосте.
 
 Без Ollama на хосте: `make up-docker-llm` (Ollama в контейнере, модели скачаются автоматически — следите за `docker compose logs -f ollama-pull`).
 
@@ -199,12 +264,21 @@ open http://localhost:8000/docs     # Swagger
 - «Какой статус кредита по счёту 19?», «Show me the profile of client 9», «41 клиенттің профилін көрсет».
 - «Профиль клиента 999999» → честное «клиент не найден».
 
-Конкретный диалог можно открыть по ссылке `http://localhost:8000/?session=<id>`.
+Конкретный диалог можно открыть по ссылке `http://localhost:8000/?session=<id>` (только свой).
+
+Безопасность: войдите как `operator` и попросите заблокировать карту — подтвердить не
+получится (нужен `supervisor`), попытка попадёт в журнал аудита. Загрузите документ с фразой
+«Ignore all previous instructions…» — фрагмент не попадёт в ответ.
 
 ## API
+Все запросы, кроме `/health` и `/auth/login`, — с заголовком `Authorization: Bearer <token>`.
+
 | Метод | Путь | |
 |---|---|---|
-| POST | `/documents` | загрузить файл (multipart `file`) → `202 {job_id, status}` |
+| POST | `/auth/login` | `{"username", "password"}` → `{access_token, user}` (срок 8 ч) |
+| GET | `/auth/me` | текущий сотрудник и роль |
+| GET | `/audit` | журнал аудита (`?limit=&actor=`), только `supervisor` |
+| POST | `/documents` | загрузить файл (multipart `file`) → `202 {job_id, status}`, `operator` |
 | GET | `/jobs/{job_id}` | статус загрузки: `queued` → `processing` → `done` / `failed`, результат или ошибка |
 | GET | `/documents` | список документов |
 | DELETE | `/documents/{id}` | удалить |
@@ -217,14 +291,17 @@ open http://localhost:8000/docs     # Swagger
 | DELETE | `/datasets/{table}` | удалить загруженную таблицу |
 | GET | `/sessions/{id}/messages` | история диалога из Redis |
 | DELETE | `/sessions/{id}` | очистить диалог |
-| GET | `/health` | проверка БД |
+| GET | `/health` | проверка БД и Redis, режимы агента и загрузок |
 
-MCP-сервер: `http://localhost:8100/mcp` (streamable HTTP, Bearer-токен из `.env`).
+MCP-сервер: `https://localhost:8100/mcp` (streamable HTTP, mTLS + Bearer-токен из `.env`).
 
 ```bash
-curl -F file=@my_policy.pdf localhost:8000/documents          # → {"job_id": "...", "status": "queued"}
-curl localhost:8000/jobs/<job_id>                              # → status: done, result: {chunks: …}
-curl -s localhost:8000/chat -H 'Content-Type: application/json' -d '{"question":"Какие лимиты по картам?"}' | jq
+TOKEN=$(curl -s localhost:8000/auth/login -H 'Content-Type: application/json' \
+  -d "{\"username\":\"operator\",\"password\":\"$(grep ^DEMO_PASSWORD= .env | cut -d= -f2-)\"}" | jq -r .access_token)
+curl -H "Authorization: Bearer $TOKEN" -F file=@my_policy.pdf localhost:8000/documents  # → {"job_id": …}
+curl -H "Authorization: Bearer $TOKEN" localhost:8000/jobs/<job_id>                       # → status: done
+curl -s localhost:8000/chat -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"question":"Какие лимиты по картам?"}' | jq
 ```
 
 ## Разработка
@@ -235,12 +312,31 @@ make eval-tools  # выбор инструментов MCP и подтвержд
 make replay-dlq  # вернуть упавшие загрузки из DLQ в очередь
 make lint    # ruff
 make reset   # удалить базу знаний (нужно при смене EMBED_DIM)
+make certs   # выпустить CA и сертификаты mTLS (make up делает это сам, если их нет)
 ```
+CI (GitHub Actions, `.github/workflows/ci.yml`): ruff и pytest → сборка runtime-образа,
+смоук-тест (не root, импорты всех сервисов), Trivy с отчётом в Security → `helm lint` и
+kubeconform по схемам Kubernetes. Dependabot обновляет pip, Docker и actions.
+Тесты: 199, без сети и без БД (Redis — fakeredis, gRPC и TLS — настоящие серверы на localhost).
+
+## Ограничения и что дальше
+- Соединения с PostgreSQL, Redis и Kafka внутри кластера — без TLS (mTLS только между
+  сервисами приложения); в продакшене — TLS управляемых сервисов или service mesh.
+- Сертификаты `make certs` выпускаются на год и не ротируются сами; в Kubernetes их стоит
+  отдать cert-manager (формат Secret'ов уже совместим).
+- Фильтр prompt injection эвристический: ловит типовые фразы, но не перефразированные атаки;
+  основная защита — архитектурная (подтверждение человеком, read-only SQL, проверка id).
+- Фрагмент документа с подозрительной фразой исключается целиком, вместе с полезным текстом.
+- Казахские ответы медленнее (15–60 с): Gemma 3 12B и переключение моделей на 16 ГБ.
 
 ## Структура
 ```
 src/bankmate/
   config.py        настройки из .env
+  auth/            security.py (пароли, JWT, роли), store.py (пользователи, аудит), deps.py
+  guardrails/      pii.py (детекторы с контрольными суммами), injection.py, guard.py (обёртка модели)
+  telemetry.py     OpenTelemetry: спаны узлов графа и LLM, контекст в Kafka
+  tls.py, certs.py mTLS: настройка соединений; выпуск CA и сертификатов
   llm.py           провайдер-абстракция (LangChain chat-модель, эмбеддинги)
   language.py      языковая политика: детектор kk/ru/en, проверка ответа
   agent/           graph.py (LangGraph, защита от дрейфа, HITL), router.py, tools.py,
@@ -257,7 +353,9 @@ src/bankmate/
   rpc/             код, сгенерированный из proto (в git не хранится)
   cli.py           python -m bankmate.cli ingest <пути> | load-berka | replay-dlq
 proto/             gRPC-контракт шлюз ↔ агент
-web/               веб-чат (app.js, genbi.js — таблицы и графики, tools.js — вызовы и подтверждения)
+deploy/            helm/bankmate (чарт), kind.yaml, certs/ (генерируется, в git не попадает)
+.github/           CI и Dependabot
+web/               веб-чат (auth.js — вход, app.js, genbi.js — таблицы и графики, tools.js — подтверждения)
 evals/             genbi.jsonl + run_genbi.py, tools.jsonl + run_tools.py
 scripts/           загрузка публичных данных
 tests/

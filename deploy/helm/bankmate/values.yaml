@@ -64,6 +64,12 @@ worker:
 networkPolicy:
   enabled: true
 
+# mTLS между сервисами (api → agent по gRPC, agent → mcp-bank по HTTPS).
+# Сертификаты — Secret'ы <release>-tls-api / -agent / -mcp-bank с ключами ca.crt, tls.crt,
+# tls.key (формат cert-manager). Локально их создаёт `make kind-secrets` из deploy/certs.
+tls:
+  enabled: false
+
 # Инфраструктура для локального кластера (kind/minikube). В продакшене — управляемые
 # PostgreSQL / Redis / Kafka, а здесь infra.enabled=false и адреса выше.
 infra:

@@ -13,9 +13,12 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
+import httpx2
 from mcp.client.client import Client
 from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
 from mcp.types import RequestParamsMeta
+
+from bankmate import tls
 
 log = logging.getLogger("bankmate.mcp")
 
@@ -76,9 +79,17 @@ class McpBank:
 
     def _client(self) -> Client:
         headers = {"Authorization": f"Bearer {self.token}"} if self.token else None
-        transport = streamable_http_client(
-            self.url, http_client=create_mcp_http_client(headers=headers)
-        )
+        files = tls.tls_files()
+        if files and self.url.startswith("https://"):
+            # mTLS: проверяем сервер по внутреннему CA и предъявляем сертификат агента
+            http = httpx2.AsyncClient(
+                headers=headers,
+                timeout=httpx2.Timeout(TIMEOUT, read=TIMEOUT * 15),
+                verify=tls.client_ssl_context(files),
+            )
+        else:
+            http = create_mcp_http_client(headers=headers)
+        transport = streamable_http_client(self.url, http_client=http)
         return Client(transport, read_timeout_seconds=TIMEOUT)
 
     def tools(self) -> list[ToolSpec]:

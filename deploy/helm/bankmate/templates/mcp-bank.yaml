@@ -26,6 +26,7 @@ spec:
           ports: [{ name: http, containerPort: 8100 }]
           envFrom: [{ configMapRef: { name: {{ .Release.Name }}-config } }]
           env:
+            {{- include "bankmate.tlsEnv" . | nindent 12 }}
             {{- include "bankmate.secretEnv" (dict "root" . "key" "MCP_CORE_PASSWORD") | nindent 12 }}
             # Своя роль БД с минимальными правами (не владелец схемы)
             - name: DATABASE_URL
@@ -40,8 +41,8 @@ spec:
             initialDelaySeconds: 20
             periodSeconds: 20
           resources: {{- toYaml .Values.mcpBank.resources | nindent 12 }}
-          {{- include "bankmate.tmpMount" . | nindent 10 }}
-      {{- include "bankmate.tmpVolume" . | nindent 6 }}
+          {{- include "bankmate.tmpMount" (dict "root" . "tls" "mcp-bank") | nindent 10 }}
+      {{- include "bankmate.tmpVolume" (dict "root" . "tls" "mcp-bank") | nindent 6 }}
 ---
 apiVersion: v1
 kind: Service

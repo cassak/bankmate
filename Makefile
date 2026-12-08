@@ -1,4 +1,4 @@
-.PHONY: kind-up kind-secrets kind-deploy kind-down env up up-docker-llm down reset data ingest load-bank eval-genbi eval-tools replay-dlq test lint logs
+.PHONY: kind-up kind-secrets kind-deploy kind-down certs env up up-docker-llm down reset data ingest load-bank eval-genbi eval-tools replay-dlq test lint logs
 
 env:
 	@test -f .env || cp .env.example .env
@@ -6,6 +6,13 @@ env:
 	@grep -q '^MCP_BANK_TOKEN=.' .env || echo "MCP_BANK_TOKEN=$$(openssl rand -hex 24)" >> .env
 	@grep -q '^JWT_SECRET=.' .env || echo "JWT_SECRET=$$(openssl rand -hex 32)" >> .env
 	@grep -q '^DEMO_PASSWORD=.' .env || echo "DEMO_PASSWORD=$$(openssl rand -base64 12 | tr -d '/+=')" >> .env
+	@test -f deploy/certs/api/tls.crt || $(MAKE) --no-print-directory certs
+
+# Внутренний CA и сертификаты сервисов для mTLS (deploy/certs, в git не попадает).
+# Перевыпуск: удалить папку deploy/certs, выполнить make certs и перезапустить сервисы.
+certs:
+	docker compose build api
+	docker compose run --rm --no-deps -v "$(CURDIR)/deploy/certs:/out" api python -m bankmate.certs /out
 
 up: env            ## API + Postgres; LLM — Ollama на хосте (см. .env)
 	docker compose up -d --build
@@ -38,7 +45,8 @@ eval-tools:        ## Точность выбора инструментов MCP
 	docker compose exec agent python evals/run_tools.py
 
 test: env
-	docker compose run --rm --no-deps -e OTEL_EXPORTER_OTLP_ENDPOINT= api pytest -q
+	docker compose run --rm --no-deps -e OTEL_EXPORTER_OTLP_ENDPOINT= \
+	  -e TLS_CA_FILE= -e TLS_CERT_FILE= -e TLS_KEY_FILE= api pytest -q
 
 lint: env
 	docker compose run --rm --no-deps api ruff check src tests evals
@@ -65,6 +73,10 @@ kind-secrets: env kind-up
 	    --from-literal=JWT_SECRET="$$JWT_SECRET" --from-literal=MCP_BANK_TOKEN="$$MCP_BANK_TOKEN" \
 	    --from-literal=DEMO_PASSWORD="$$DEMO_PASSWORD" --from-literal=LLM_API_KEY="$${LLM_API_KEY:-ollama}" \
 	  >/dev/null && echo "secret bankmate-secrets created" )
+	@# mTLS: каждому сервису — свой Secret (ca.crt, tls.crt, tls.key), как выпускает cert-manager
+	@for svc in api agent mcp-bank; do \
+	  kubectl -n $(K8S_NS) create secret generic bankmate-tls-$$svc --from-file=deploy/certs/$$svc \
+	    --dry-run=client -o yaml | kubectl apply -f - >/dev/null; done; echo "tls secrets applied"
 
 kind-deploy: kind-secrets  ## Собрать образ, загрузить в kind и установить чарт
 	docker build --target runtime -t bankmate:runtime .

@@ -56,6 +56,12 @@ class Settings(BaseSettings):
     kafka_bootstrap: str = ""
     # agent-service (gRPC); пусто — граф выполняется в процессе шлюза
     agent_grpc_url: str = ""
+    # mTLS между сервисами (пусто — без TLS): CA, сертификат и ключ этого сервиса
+    tls_ca_file: str = ""
+    tls_cert_file: str = ""
+    tls_key_file: str = ""
+    # CN клиентских сертификатов, которым агент разрешает вызовы (через запятую)
+    agent_allowed_clients: str = "api"
     mcp_bank_url: str = ""
     mcp_bank_token: str = ""  # Bearer-токен MCP-сервера (make env генерирует его в .env)
     mcp_core_password: str = "core"  # пароль роли bankmate_core, под которой работает MCP-сервер

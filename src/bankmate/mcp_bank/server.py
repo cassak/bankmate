@@ -32,7 +32,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from psycopg_pool import ConnectionPool
 
-from bankmate import telemetry
+from bankmate import telemetry, tls
 from bankmate.config import get_settings
 from bankmate.guardrails.guard import install_log_redaction
 from bankmate.mcp_bank import core
@@ -228,7 +228,10 @@ def main() -> None:
     wait_for_db()
     # Снаружи Bearer-проверки: в трассах видны и отклонённые (401) запросы
     app = telemetry.instrument_asgi(build_app(token))
-    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("MCP_PORT", "8100")))
+    files = tls.tls_files()
+    log.info("mcp-bank: %s", "HTTPS + mTLS (client certificate required)" if files else "plain HTTP")
+    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("MCP_PORT", "8100")),
+                **tls.uvicorn_ssl_kwargs(files))  # fmt: skip
 
 
 if __name__ == "__main__":

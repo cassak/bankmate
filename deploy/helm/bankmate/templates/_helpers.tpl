@@ -43,15 +43,29 @@ securityContext:
   capabilities: { drop: [ALL] }
 {{- end }}
 
-{{/* /tmp — единственное место для записи (загрузки, временные файлы) */}}
+{{/* /tmp — единственное место для записи; /certs — сертификат и ключ ТОЛЬКО этого сервиса */}}
 {{- define "bankmate.tmpVolume" -}}
 volumes:
   - name: tmp
     emptyDir: { sizeLimit: 512Mi }
+  {{- if and .tls .root.Values.tls.enabled }}
+  - name: tls
+    secret: { secretName: {{ .root.Release.Name }}-tls-{{ .tls }}, defaultMode: 0440 }
+  {{- end }}
 {{- end }}
 {{- define "bankmate.tmpMount" -}}
 volumeMounts:
   - { name: tmp, mountPath: /tmp }
+  {{- if and .tls .root.Values.tls.enabled }}
+  - { name: tls, mountPath: /certs, readOnly: true }
+  {{- end }}
+{{- end }}
+{{- define "bankmate.tlsEnv" -}}
+{{- if .Values.tls.enabled }}
+- { name: TLS_CA_FILE, value: /certs/ca.crt }
+- { name: TLS_CERT_FILE, value: /certs/tls.crt }
+- { name: TLS_KEY_FILE, value: /certs/tls.key }
+{{- end }}
 {{- end }}
 
 {{- define "bankmate.secretEnv" -}}

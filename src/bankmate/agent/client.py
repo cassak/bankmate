@@ -17,6 +17,7 @@ from typing import Protocol
 
 from opentelemetry import propagate
 
+from bankmate import tls
 from bankmate.agent.graph import AgentEvent
 
 CHAT_TIMEOUT = 600  # с: ответ на казахском со сменой модели в Ollama — до минуты и больше
@@ -101,8 +102,12 @@ class GrpcAgent:
         self.target = target
         self.timeout = timeout
         # keepalive: долгие ответы LLM не должны рвать соединение на прокси/балансировщике
-        self.channel = grpc.insecure_channel(
-            target, options=[("grpc.keepalive_time_ms", 30_000)]
+        options = [("grpc.keepalive_time_ms", 30_000)]
+        files = tls.tls_files()
+        self.channel = (
+            grpc.secure_channel(target, tls.grpc_channel_credentials(files), options=options)
+            if files
+            else grpc.insecure_channel(target, options=options)
         )
         self.stub = agent_pb2_grpc.AgentServiceStub(self.channel)
 

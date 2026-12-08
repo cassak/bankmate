@@ -9,3 +9,4 @@ data/
 .ruff_cache/
 .DS_Store
 src/bankmate/rpc/*_pb2*
+deploy/certs/

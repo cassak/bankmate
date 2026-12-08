@@ -7,3 +7,4 @@ __pycache__/
 data/public/
 src/bankmate/rpc/*_pb2*.py
 src/bankmate/rpc/*_pb2*.pyi
+deploy/certs/

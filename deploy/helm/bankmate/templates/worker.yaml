@@ -30,5 +30,5 @@ spec:
           env:
             {{- include "bankmate.dbEnv" . | nindent 12 }}
           resources: {{- toYaml .Values.worker.resources | nindent 12 }}
-          {{- include "bankmate.tmpMount" . | nindent 10 }}
-      {{- include "bankmate.tmpVolume" . | nindent 6 }}
+          {{- include "bankmate.tmpMount" (dict "root" . "tls" "") | nindent 10 }}
+      {{- include "bankmate.tmpVolume" (dict "root" . "tls" "") | nindent 6 }}

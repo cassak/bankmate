@@ -41,7 +41,11 @@ services:
   mcp-bank:
     build: { context: ., target: dev }
     command: ["python", "-m", "bankmate.mcp_bank.server"]
+    volumes: ["./deploy/certs/mcp-bank:/certs:ro"]  # только свой сертификат и ключ
     environment:
+      TLS_CA_FILE: /certs/ca.crt
+      TLS_CERT_FILE: /certs/tls.crt
+      TLS_KEY_FILE: /certs/tls.key
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT-http://jaeger:4317}
       DATABASE_URL: postgresql://bankmate_core:${MCP_CORE_PASSWORD:-core}@postgres:5432/bankmate
       MCP_BANK_TOKEN: ${MCP_BANK_TOKEN:?MCP_BANK_TOKEN is not set - run make env}
@@ -112,17 +116,21 @@ services:
   agent:
     build: { context: ., target: dev }
     command: ["python", "-m", "bankmate.agent_service.server"]
+    volumes: ["./deploy/certs/agent:/certs:ro"]
     env_file:
       - path: .env
         required: false
     environment:
+      TLS_CA_FILE: /certs/ca.crt
+      TLS_CERT_FILE: /certs/tls.crt
+      TLS_KEY_FILE: /certs/tls.key
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT-http://jaeger:4317}
       DATABASE_URL: postgresql://bankmate:bankmate@postgres:5432/bankmate
       GENBI_DATABASE_URL: postgresql://bankmate_reader:${GENBI_READER_PASSWORD:-reader}@postgres:5432/bankmate
       LLM_BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:11434/v1}
       LLM_MODEL: ${LLM_MODEL:-qwen2.5:7b}
       LLM_MODEL_KK: ${LLM_MODEL_KK:-}
-      MCP_BANK_URL: http://mcp-bank:8100/mcp
+      MCP_BANK_URL: https://mcp-bank:8100/mcp  # mTLS
       MCP_BANK_TOKEN: ${MCP_BANK_TOKEN:?MCP_BANK_TOKEN is not set - run make env}
       PII_MASKING: ${PII_MASKING:-auto}  # auto: маскировать только для openai/azure
     extra_hosts: ["host.docker.internal:host-gateway"]
@@ -141,6 +149,9 @@ services:
       - path: .env
         required: false
     environment:
+      TLS_CA_FILE: /certs/ca.crt
+      TLS_CERT_FILE: /certs/tls.crt
+      TLS_KEY_FILE: /certs/tls.key
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT-http://jaeger:4317}
       DATABASE_URL: postgresql://bankmate:bankmate@postgres:5432/bankmate
       REDIS_URL: redis://redis:6379/0
@@ -155,6 +166,7 @@ services:
     ports: ["8000:8000"]
     volumes:
       - ./data:/app/data
+      - ./deploy/certs/api:/certs:ro
     extra_hosts: ["host.docker.internal:host-gateway"]
     depends_on:
       postgres:

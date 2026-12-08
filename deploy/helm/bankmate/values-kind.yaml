@@ -9,3 +9,5 @@ api:
 agent:
   replicas: 1
 existingSecret: bankmate-secrets # создаёт `make kind-secrets` из .env
+tls:
+  enabled: true
