@@ -2,7 +2,7 @@ const $ = (id) => document.getElementById(id);
 
 // ---------- база знаний ----------
 async function loadDocs() {
-  const docs = await (await fetch("/documents")).json();
+  const docs = await (await api("/documents")).json();
   $("docs").innerHTML = "";
   if (!docs.length) $("docs").innerHTML = '<li class="muted">Пока пусто</li>';
   for (const d of docs) {
@@ -15,7 +15,7 @@ async function loadDocs() {
     del.title = "Удалить";
     del.onclick = async () => {
       if (!confirm(`Удалить «${d.filename}»?`)) return;
-      await fetch(`/documents/${d.id}`, { method: "DELETE" });
+      await api(`/documents/${d.id}`, { method: "DELETE" });
       loadDocs();
     };
     li.append(name, del);
@@ -25,7 +25,7 @@ async function loadDocs() {
 
 // ---------- таблицы для аналитики ----------
 async function loadDatasets() {
-  const tables = await (await fetch("/datasets")).json();
+  const tables = await (await api("/datasets")).json();
   $("datasets").innerHTML = "";
   if (!tables.length) $("datasets").innerHTML = '<li class="muted">Нет данных — make load-bank</li>';
   for (const t of tables) {
@@ -40,7 +40,7 @@ async function loadDatasets() {
       del.title = "Удалить таблицу";
       del.onclick = async () => {
         if (!confirm(`Удалить таблицу «${t.table}»?`)) return;
-        await fetch(`/datasets/${encodeURIComponent(t.table)}`, { method: "DELETE" });
+        await api(`/datasets/${encodeURIComponent(t.table)}`, { method: "DELETE" });
         loadDatasets();
       };
       li.append(del);
@@ -62,7 +62,7 @@ async function waitForJob(job, onStatus) {
   while (job.status === "queued" || job.status === "processing") {
     onStatus(STATUS[job.status] + (job.attempts > 1 ? ` (попытка ${job.attempts})` : ""));
     await new Promise((r) => setTimeout(r, 1000));
-    const res = await fetch(`/jobs/${job.job_id}`);
+    const res = await api(`/jobs/${job.job_id}`);
     if (!res.ok) return { ...job, status: "failed", error: `статус недоступен (${res.status})` };
     job = await res.json();
   }
@@ -84,7 +84,7 @@ async function upload(files) {
     status.textContent = `Отправляю ${file.name}…`;
     const body = new FormData();
     body.append("file", file);
-    const res = await fetch(table ? "/datasets" : "/documents", { method: "POST", body });
+    const res = await api(table ? "/datasets" : "/documents", { method: "POST", body });
     const data = await res.json();
     if (!res.ok) {
       status.textContent = `${file.name}: ${data.detail}`;
@@ -104,9 +104,9 @@ drop.ondragleave = () => drop.classList.remove("over");
 drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove("over"); upload(e.dataTransfer.files); };
 
 // ---------- сессия ----------
-const SESSION_KEY = "bankmate.session";
-// ?session=<id> открывает конкретный диалог (удобно для отладки и демо)
-let sessionId = new URLSearchParams(location.search).get("session") ?? localStorage.getItem(SESSION_KEY);
+// Диалог хранится отдельно для каждого пользователя: чужой диалог сервер всё равно не отдаст
+const sessionKey = () => `bankmate.session.${currentUser?.username}`;
+let sessionId = null;
 const emptyHTML = $("messages").innerHTML;
 
 const ROUTES = {
@@ -183,8 +183,12 @@ function renderSources(el, sources) {
 
 async function loadSession() {
   if (!sessionId) return;
-  const res = await fetch(`/sessions/${sessionId}/messages`);
-  if (!res.ok) return;
+  const res = await api(`/sessions/${sessionId}/messages`);
+  if (!res.ok) { // диалог истёк или чужой — начинаем новый
+    sessionId = null;
+    localStorage.removeItem(sessionKey());
+    return;
+  }
   for (const m of await res.json()) {
     const el = addMessage(m.role, m.content);
     if (m.role === "assistant") {
@@ -195,7 +199,7 @@ async function loadSession() {
     }
   }
   // Действие, которое ждёт подтверждения (страницу перезагрузили до решения)
-  const pending = await (await fetch(`/sessions/${sessionId}/pending`)).json();
+  const pending = await (await api(`/sessions/${sessionId}/pending`)).json();
   if (pending) {
     addMessage("user", pending.question);
     const el = addMessage("assistant");
@@ -206,9 +210,9 @@ async function loadSession() {
 }
 
 async function newChat() {
-  if (sessionId) await fetch(`/sessions/${sessionId}`, { method: "DELETE" });
+  if (sessionId) await api(`/sessions/${sessionId}`, { method: "DELETE" });
   sessionId = null;
-  localStorage.removeItem(SESSION_KEY);
+  localStorage.removeItem(sessionKey());
   $("messages").innerHTML = emptyHTML;
   $("question").focus();
 }
@@ -241,7 +245,7 @@ async function streamAnswer(url, payload, initialStatus) {
   body.textContent = initialStatus;
   let answer = "", sources = [], sqlResult = null;
 
-  const res = await fetch(url, {
+  const res = await api(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -267,7 +271,7 @@ async function streamAnswer(url, payload, initialStatus) {
       const data = JSON.parse(raw.match(/^data: (.*)$/m)?.[1] ?? "null");
       if (event === "session") {
         sessionId = data.session_id;
-        localStorage.setItem(SESSION_KEY, sessionId);
+        localStorage.setItem(sessionKey(), sessionId);
       } else if (event === "route") {
         setRoute(el, data.route, data.query);
         body.textContent = ROUTES[data.route]?.status ?? "…";
@@ -294,6 +298,11 @@ async function streamAnswer(url, payload, initialStatus) {
         if (!answer) body.classList.remove("status");
         answer += data;
         body.textContent = answer;
+      } else if (event === "guardrail") {
+        const note = document.createElement("div");
+        note.className = "guardrail-note";
+        note.textContent = `⚠ Исключено фрагментов с подозрительными инструкциями: ${data.blocked}`;
+        el.append(note);
       } else if (event === "reset") {
         answer = "";
         body.classList.add("status");
@@ -322,6 +331,12 @@ $("question").onkeydown = (e) => {
 };
 $("new-chat").onclick = newChat;
 
-loadDocs();
-loadDatasets();
-loadSession();
+// Вызывается из auth.js после входа
+function startApp() {
+  // ?session=<id> открывает конкретный диалог (удобно для отладки и демо)
+  sessionId = new URLSearchParams(location.search).get("session") ?? localStorage.getItem(sessionKey());
+  $("messages").innerHTML = emptyHTML;
+  loadDocs();
+  loadDatasets();
+  loadSession();
+}

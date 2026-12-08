@@ -32,6 +32,25 @@ class ChatMemory:
     def clear(self, session_id: str) -> None:
         self.r.delete(self._key(session_id), self._pending_key(session_id))
 
+    # ---------- владелец диалога ----------
+
+    @staticmethod
+    def _owner_key(session_id: str) -> str:
+        return f"bankmate:owner:{session_id}"
+
+    def claim(self, session_id: str, username: str) -> bool:
+        """Первый, кто пишет в диалог, становится его владельцем; чужой диалог — False.
+        SET NX атомарен: два пользователя не могут «захватить» один id одновременно."""
+        key = self._owner_key(session_id)
+        self.r.set(key, username, nx=True, ex=self.ttl)
+        if self.r.get(key) != username:
+            return False
+        self.r.expire(key, self.ttl)
+        return True
+
+    def owner(self, session_id: str) -> str | None:
+        return self.r.get(self._owner_key(session_id))
+
     # ---------- действие, ожидающее подтверждения сотрудника ----------
 
     @staticmethod

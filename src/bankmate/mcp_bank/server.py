@@ -33,6 +33,7 @@ from mcp.types import ToolAnnotations
 from psycopg_pool import ConnectionPool
 
 from bankmate.config import get_settings
+from bankmate.guardrails.guard import install_log_redaction
 from bankmate.mcp_bank import core
 
 log = logging.getLogger("bankmate.mcp_bank")
@@ -75,47 +76,7 @@ def wait_for_db(timeout: float = 90) -> None:
             time.sleep(2)
 
 
-def _run(fn, *args, **kwargs):
-    # Ожидаемые ошибки (нет клиента, неверный приоритет) отдаём модели текстом, чтобы она
-    # могла исправиться или объяснить пользователю; остальные MCP SDK скрывает
-    try:
-        with pool().connection() as conn:
-            return fn(conn, *args, **kwargs)
-    except (core.NotFoundError, ValueError) as e:
-        raise ToolError(str(e)) from e
-
-
-@mcp.tool(annotations=READ)
-def get_client_profile(client_id: int) -> dict:
-    """Client profile: gender, age, district, accounts (with last balance), cards, loans and
-    open tickets. Use when the user asks about a specific client by id."""
-    return _run(core.get_client_profile, client_id)
-
-
-@mcp.tool(annotations=READ)
-def get_account_transactions(
-    account_id: int | None = None,
-    client_id: int | None = None,
-    limit: int = 10,
-    date_from: str | None = None,
-    date_to: str | None = None,
-) -> dict:
-    """Latest transactions (newest first, max 50) of one account (account_id) or of all
-    accounts of a client (client_id) — pass exactly one of them. Dates are YYYY-MM-DD.
-    direction: credit (incoming) / debit (outgoing)."""
-    return _run(core.get_account_transactions, account_id, client_id, limit, date_from, date_to)
-
-
-@mcp.tool(annotations=READ)
-def get_loan_status(account_id: int) -> dict:
-    """Loan of an account: amount, term, monthly payment, maturity date and repayment status."""
-    return _run(core.get_loan_status, account_id)
-
-
-@mcp.tool(annotations=READ)
-def list_tickets(client_id: int | None = None) -> dict:
-    """Service-desk tickets (latest 20), optionally only for one client."""
-    return _run(core.list_tickets, client_id)
+ACTOR_META_KEY = "io.bankmate/actor"
 
 
 def _meta_value(ctx: Context, key: str) -> str | None:
@@ -125,6 +86,68 @@ def _meta_value(ctx: Context, key: str) -> str | None:
     data = meta if isinstance(meta, dict) else (meta.model_extra or {})
     value = data.get(key)
     return str(value)[:200] if value else None
+
+
+def _run(ctx: Context, tool: str, args: dict, fn, *fn_args, **fn_kwargs):
+    """Вызов функции АБС + запись в журнал доступа (кто, какой инструмент, с какими аргументами).
+
+    Ожидаемые ошибки (нет клиента, неверный приоритет) отдаём модели текстом, чтобы она
+    могла исправиться или объяснить пользователю; остальные MCP SDK скрывает.
+    """
+    actor = _meta_value(ctx, ACTOR_META_KEY) or "unknown"
+    status = "ok"
+    try:
+        with pool().connection() as conn:
+            return fn(conn, *fn_args, **fn_kwargs)
+    except (core.NotFoundError, ValueError) as e:
+        status = "error"
+        raise ToolError(str(e)) from e
+    except Exception:
+        status = "failed"
+        raise
+    finally:
+        # Журнал пишем и при ошибке: попытка доступа к данным клиента — тоже факт для аудита
+        with pool().connection() as conn:
+            core.log_access(conn, actor, tool, args, status)
+
+
+@mcp.tool(annotations=READ)
+def get_client_profile(ctx: Context, client_id: int) -> dict:
+    """Client profile: gender, age, district, accounts (with last balance), cards, loans and
+    open tickets. Use when the user asks about a specific client by id."""
+    return _run(ctx, "get_client_profile", {"client_id": client_id},
+                core.get_client_profile, client_id)  # fmt: skip
+
+
+@mcp.tool(annotations=READ)
+def get_account_transactions(
+    ctx: Context,
+    account_id: int | None = None,
+    client_id: int | None = None,
+    limit: int = 10,
+    date_from: str | None = None,
+    date_to: str | None = None,
+) -> dict:
+    """Latest transactions (newest first, max 50) of one account (account_id) or of all
+    accounts of a client (client_id) — pass exactly one of them. Dates are YYYY-MM-DD.
+    direction: credit (incoming) / debit (outgoing)."""
+    args = {"account_id": account_id, "client_id": client_id, "limit": limit,
+            "date_from": date_from, "date_to": date_to}  # fmt: skip
+    return _run(ctx, "get_account_transactions", args, core.get_account_transactions,
+                account_id, client_id, limit, date_from, date_to)  # fmt: skip
+
+
+@mcp.tool(annotations=READ)
+def get_loan_status(ctx: Context, account_id: int) -> dict:
+    """Loan of an account: amount, term, monthly payment, maturity date and repayment status."""
+    return _run(ctx, "get_loan_status", {"account_id": account_id},
+                core.get_loan_status, account_id)  # fmt: skip
+
+
+@mcp.tool(annotations=READ)
+def list_tickets(ctx: Context, client_id: int | None = None) -> dict:
+    """Service-desk tickets (latest 20), optionally only for one client."""
+    return _run(ctx, "list_tickets", {"client_id": client_id}, core.list_tickets, client_id)
 
 
 @mcp.tool(annotations=WRITE)
@@ -137,17 +160,25 @@ def create_ticket(
 ) -> dict:
     """Create a service-desk ticket (e.g. a request to check suspicious transactions).
     priority: low | normal | high | critical. Requires confirmation by the employee."""
-    # Ключ — в _meta запроса, а не в аргументах: модель его не видит и не может испортить
+    # Ключ и сотрудник — в _meta запроса, а не в аргументах: модель их не видит и не подменит
     key = _meta_value(ctx, IDEMPOTENCY_META_KEY)
-    return _run(core.create_ticket, subject, description, client_id, priority, key)
+    actor = _meta_value(ctx, ACTOR_META_KEY) or "bankmate"
+    args = {"subject": subject, "client_id": client_id, "priority": priority}
+    return _run(ctx, "create_ticket", args, core.create_ticket, subject, description,
+                client_id, priority, key, created_by=actor)  # fmt: skip
 
 
 @mcp.tool(annotations=DESTRUCTIVE)
-def block_card(reason: str, card_id: int | None = None, client_id: int | None = None) -> dict:
+def block_card(
+    ctx: Context, reason: str, card_id: int | None = None, client_id: int | None = None
+) -> dict:
     """Block a payment card. Pass card_id if it is known from get_client_profile, otherwise
     client_id (works when the client has exactly one card). Never guess ids.
     Irreversible in this demo. Requires confirmation by the employee."""
-    return _run(core.block_card, reason, card_id, client_id)
+    actor = _meta_value(ctx, ACTOR_META_KEY) or "bankmate"
+    args = {"card_id": card_id, "client_id": client_id, "reason": reason}
+    return _run(ctx, "block_card", args, core.block_card, reason, card_id, client_id,
+                created_by=actor)  # fmt: skip
 
 
 class BearerAuth:
@@ -188,6 +219,7 @@ def build_app(token: str):
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
+    install_log_redaction()  # PII в логи не попадает
     token = os.environ.get("MCP_BANK_TOKEN", "")
     if len(token) < MIN_TOKEN_LENGTH:
         sys.exit(f"MCP_BANK_TOKEN is not set (min {MIN_TOKEN_LENGTH} chars): run `make env`")

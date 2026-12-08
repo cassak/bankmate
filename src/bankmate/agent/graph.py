@@ -36,6 +36,7 @@ from bankmate.genbi import prompts as bi
 from bankmate.genbi.executor import QueryResult
 from bankmate.genbi.service import GenBI, QueryError
 from bankmate.genbi.sql_guard import extract_sql
+from bankmate.guardrails import injection
 from bankmate.language import Lang
 from bankmate.rag import answer as rag
 from bankmate.rag.store import Hit
@@ -205,7 +206,17 @@ def build_graph(
         return {"lang": answer_lang or lang, "route": route, "query": d.query}
 
     def retrieve_node(state: AgentState) -> AgentState:
-        return {"hits": retriever(state["query"])}
+        hits, blocked = [], 0
+        for h in retriever(state["query"]):
+            if found := injection.suspicious(h.content):
+                # Фрагмент документа с «инструкцией для ИИ» в контекст не попадает
+                log.warning("prompt injection in %s (chunk %s): %r", h.filename, h.chunk_id, found)
+                blocked += 1
+            else:
+                hits.append(h)
+        if blocked:
+            get_stream_writer()({"type": "guardrail", "data": {"kind": "injection", "blocked": blocked}})
+        return {"hits": hits}
 
     def generate_node(state: AgentState) -> AgentState:
         messages = rag.build_messages(
@@ -314,10 +325,15 @@ def build_graph(
         return "tools_answer"
 
     def _execute(call: dict, idempotency_key: str | None = None) -> tuple[ToolMessage, dict]:
+        actor = get_config().get("configurable", {}).get("actor", "")
         try:
-            result = bank.call(call["name"], call["args"], idempotency_key)
+            result = bank.call(call["name"], call["args"], idempotency_key, actor=actor)
             entry = {**call, "status": "done", "result": result}
-            content = tl.to_text(result)
+            # Тексты из банковских систем (тикеты, причины) пишут люди — в них может быть
+            # инъекция: вырезаем её, сотрудник в карточке вызова видит исходный результат
+            content, found = injection.neutralize(tl.to_text(result))
+            if found:
+                log.warning("prompt injection in result of %s: %d fragment(s)", call["name"], found)
         except Exception as e:  # noqa: BLE001 — ошибку инструмента отдаём модели
             entry = {**call, "status": "error", "error": str(e)}
             content = f"Error: {e}"
@@ -460,9 +476,17 @@ def get_checkpointer():
 @lru_cache
 def get_graph():
     from bankmate.config import get_settings
+    from bankmate.guardrails.guard import PiiGuardedModel, masking_enabled
     from bankmate.mcp_bank.client import McpBank
 
     answer_models = llm.get_answer_models()
+    tool_model = llm.get_chat_model()
+    fallback = answer_models["kk"] if answer_models["kk"] is not answer_models["ru"] else None
+    if masking_enabled():
+        # Внешний провайдер: номера карт, ИИН, телефоны заменяются метками до отправки
+        answer_models = {lang: PiiGuardedModel(m) for lang, m in answer_models.items()}
+        tool_model = PiiGuardedModel(tool_model)
+        fallback = fallback and PiiGuardedModel(fallback)
     # JSON-режим для роутера: Ollama/OpenAI гарантируют синтаксически валидный JSON
     router_models = {
         lang: m.bind(response_format={"type": "json_object"}) for lang, m in answer_models.items()
@@ -474,10 +498,10 @@ def get_graph():
         rag.retrieve,
         GenBI(),
         bank=McpBank(url, get_settings().mcp_bank_token) if url else None,
-        tool_llm=llm.get_chat_model(),
+        tool_llm=tool_model,
         checkpointer=get_checkpointer(),
         # резерв при дрейфе языка: модель другого семейства (gemma3 для qwen)
-        fallback_llm=answer_models["kk"] if answer_models["kk"] is not answer_models["ru"] else None,
+        fallback_llm=fallback,
     )
 
 
@@ -490,8 +514,9 @@ class AgentEvent:
     data: Any
 
 
-def _config(thread_id: str | None) -> dict:
-    return {"configurable": {"thread_id": thread_id or str(uuid4())}}
+def _config(thread_id: str | None, actor: str = "") -> dict:
+    # actor — сотрудник из JWT шлюза; узлы читают его через get_config() для журналов MCP
+    return {"configurable": {"thread_id": thread_id or str(uuid4()), "actor": actor}}
 
 
 def _events(graph, payload, config: dict) -> Iterator[AgentEvent]:
@@ -544,17 +569,19 @@ def _events(graph, payload, config: dict) -> Iterator[AgentEvent]:
 
 
 def run_stream(
-    graph, question: str, history: list[dict], thread_id: str | None = None
+    graph, question: str, history: list[dict], thread_id: str | None = None, actor: str = ""
 ) -> Iterator[AgentEvent]:
     """Стрим шагов графа: решение роутера, источники/SQL/вызовы инструментов, токены ответа.
     Если нужно подтверждение действия — событие approval и done с pending."""
     payload = {"question": question, "history": history}
-    yield from _events(graph, payload, _config(thread_id))
+    yield from _events(graph, payload, _config(thread_id, actor))
 
 
-def resume_stream(graph, thread_id: str, approved: bool) -> Iterator[AgentEvent]:
+def resume_stream(
+    graph, thread_id: str, approved: bool, actor: str = ""
+) -> Iterator[AgentEvent]:
     """Продолжение графа после решения сотрудника по действию."""
-    yield from _events(graph, Command(resume={"approved": approved}), _config(thread_id))
+    yield from _events(graph, Command(resume={"approved": approved}), _config(thread_id, actor))
 
 
 def run(graph, question: str, history: list[dict], thread_id: str | None = None) -> AgentState:

@@ -19,6 +19,7 @@ from confluent_kafka import Consumer, KafkaError
 
 from bankmate import db
 from bankmate.config import get_settings
+from bankmate.guardrails.guard import install_log_redaction
 from bankmate.ingestion import jobs
 from bankmate.ingestion.jobs import DLQ_TOPIC, TOPICS, Job, UploadEvent
 from bankmate.ingestion.kafka import Publisher, ensure_topics
@@ -97,6 +98,7 @@ class Worker:
 
 def run() -> None:
     logging.basicConfig(level=logging.INFO)
+    install_log_redaction()  # PII в логи не попадает
     bootstrap = get_settings().kafka_bootstrap
     if not bootstrap:
         raise SystemExit("KAFKA_BOOTSTRAP is not set")

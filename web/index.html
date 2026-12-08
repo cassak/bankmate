@@ -6,10 +6,25 @@
 <title>BankMate — AI Copilot</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
-<body>
+<body class="logged-out">
+<div id="login-screen">
+  <form id="login">
+    <h1>BankMate</h1>
+    <p class="muted">Внутренний AI Copilot — вход для сотрудников</p>
+    <input id="login-username" autocomplete="username" placeholder="Логин" required>
+    <input id="login-password" type="password" autocomplete="current-password" placeholder="Пароль" required>
+    <button type="submit">Войти</button>
+    <div id="login-error"></div>
+    <p class="muted login-hint">Демо: analyst, operator, supervisor — пароль DEMO_PASSWORD из .env</p>
+  </form>
+</div>
 <aside>
   <h1>BankMate</h1>
   <p class="muted">Внутренний AI Copilot</p>
+  <div class="user">
+    <div><b id="user-name"></b><span id="user-role" class="muted"></span></div>
+    <button type="button" id="logout" title="Выйти">Выйти</button>
+  </div>
   <button type="button" id="new-chat" class="new-chat">+ Новый диалог</button>
 
   <label class="drop" id="drop">
@@ -42,5 +57,6 @@
 <script src="/static/genbi.js"></script>
 <script src="/static/tools.js"></script>
 <script src="/static/app.js"></script>
+<script src="/static/auth.js"></script>
 </body>
 </html>

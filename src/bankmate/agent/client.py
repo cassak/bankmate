@@ -40,10 +40,10 @@ class AgentUnavailableError(RuntimeError):
 
 class Agent(Protocol):
     def chat(
-        self, question: str, history: list[dict], thread_id: str | None = None
+        self, question: str, history: list[dict], thread_id: str | None = None, actor: str = ""
     ) -> Iterator[AgentEvent]: ...
 
-    def resume(self, thread_id: str, approved: bool) -> Iterator[AgentEvent]: ...
+    def resume(self, thread_id: str, approved: bool, actor: str = "") -> Iterator[AgentEvent]: ...
 
 
 def _plain(history: list[dict]) -> list[dict]:
@@ -67,15 +67,16 @@ class LocalAgent:
         for ev in events:
             yield AgentEvent(ev.type, json.loads(to_json(ev.data)))
 
-    def chat(self, question, history, thread_id=None):
+    def chat(self, question, history, thread_id=None, actor=""):
         from bankmate.agent.graph import run_stream
 
-        return self._roundtrip(run_stream(self.graph, question, _plain(history), thread_id))
+        events = run_stream(self.graph, question, _plain(history), thread_id, actor=actor)
+        return self._roundtrip(events)
 
-    def resume(self, thread_id, approved):
+    def resume(self, thread_id, approved, actor=""):
         from bankmate.agent.graph import resume_stream
 
-        return self._roundtrip(resume_stream(self.graph, thread_id, approved))
+        return self._roundtrip(resume_stream(self.graph, thread_id, approved, actor=actor))
 
 
 class GrpcAgent:
@@ -106,20 +107,21 @@ class GrpcAgent:
         finally:
             call.cancel()  # клиент ушёл раньше конца стрима — останавливаем граф на сервере
 
-    def chat(self, question, history, thread_id=None):
+    def chat(self, question, history, thread_id=None, actor=""):
         from bankmate.rpc import agent_pb2
 
         request = agent_pb2.ChatRequest(
             question=question,
             history=[agent_pb2.HistoryMessage(**m) for m in _plain(history)],
             thread_id=thread_id or "",
+            actor=actor,
         )
         return self._events(self.stub.Chat(request, timeout=self.timeout))
 
-    def resume(self, thread_id, approved):
+    def resume(self, thread_id, approved, actor=""):
         from bankmate.rpc import agent_pb2
 
-        request = agent_pb2.ResumeRequest(thread_id=thread_id, approved=approved)
+        request = agent_pb2.ResumeRequest(thread_id=thread_id, approved=approved, actor=actor)
         return self._events(self.stub.Resume(request, timeout=self.timeout))
 
 

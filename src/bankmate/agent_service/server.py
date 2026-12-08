@@ -18,6 +18,7 @@ from grpc_health.v1 import health, health_pb2, health_pb2_grpc
 
 from bankmate.agent.client import to_json
 from bankmate.agent.graph import get_graph, resume_stream, run_stream
+from bankmate.guardrails.guard import install_log_redaction
 from bankmate.rpc import agent_pb2, agent_pb2_grpc
 
 log = logging.getLogger("bankmate.agent_service")
@@ -41,14 +42,16 @@ class AgentService(agent_pb2_grpc.AgentServiceServicer):
 
     def Chat(self, request, context):
         history = [{"role": m.role, "content": m.content} for m in request.history]
-        events = run_stream(self.graph, request.question, history, request.thread_id or None)
+        events = run_stream(self.graph, request.question, history, request.thread_id or None,
+                            actor=request.actor)  # fmt: skip
         yield from self._stream(events, context)
 
     def Resume(self, request, context):
         if not request.thread_id:
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, "thread_id is required")
-        yield from self._stream(resume_stream(self.graph, request.thread_id, request.approved),
-                                context)  # fmt: skip
+        events = resume_stream(self.graph, request.thread_id, request.approved,
+                               actor=request.actor)  # fmt: skip
+        yield from self._stream(events, context)
 
 
 def serve(port: int = 50051, workers: int = 8) -> grpc.Server:
@@ -70,6 +73,7 @@ def serve(port: int = 50051, workers: int = 8) -> grpc.Server:
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
+    install_log_redaction()  # PII в логи не попадает
     server = serve(int(os.environ.get("AGENT_PORT", "50051")))
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):

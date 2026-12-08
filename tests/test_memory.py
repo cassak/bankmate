@@ -47,3 +47,15 @@ def test_pending_action_can_be_taken_only_once():
     assert m.get_pending("s")["tool"] == "create_ticket"
     assert m.pop_pending("s")["thread_id"] == "t"
     assert m.pop_pending("s") is None
+
+
+def test_session_belongs_to_first_user():
+    import fakeredis
+
+    from bankmate.agent.memory import ChatMemory
+
+    m = ChatMemory(fakeredis.FakeRedis(decode_responses=True), 60, 10)
+    assert m.claim("s1", "alice")
+    assert m.claim("s1", "alice")  # повторно — свой диалог
+    assert not m.claim("s1", "bob")
+    assert m.owner("s1") == "alice"

@@ -59,6 +59,7 @@ class Job:
     result: dict | None = None
     error: str | None = None
     attempts: int = 0
+    owner: str = ""  # кто загрузил: статус задачи виден только ему
     updated_at: float = field(default_factory=time.time)
 
 

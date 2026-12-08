@@ -14,7 +14,7 @@ from bankmate.rpc import agent_pb2_grpc
 HIT = Hit(1, 10, "policy.md", 3, "Gold: 1 000 000 ₸", 0.9)
 
 
-def fake_run_stream(graph, question, history, thread_id):
+def fake_run_stream(graph, question, history, thread_id, actor=""):
     yield AgentEvent("route", {"route": "rag", "lang": "ru", "query": question})
     yield AgentEvent("sources", [HIT])
     if question == "boom":
@@ -25,8 +25,8 @@ def fake_run_stream(graph, question, history, thread_id):
                               "history": history, "thread_id": thread_id})  # fmt: skip
 
 
-def fake_resume_stream(graph, thread_id, approved):
-    yield AgentEvent("done", {"thread_id": thread_id, "approved": approved})
+def fake_resume_stream(graph, thread_id, approved, actor=""):
+    yield AgentEvent("done", {"thread_id": thread_id, "approved": approved, "actor": actor})
 
 
 @pytest.fixture
@@ -63,8 +63,8 @@ def test_only_role_and_content_of_history_are_sent(agent):
 
 
 def test_resume_passes_decision(agent):
-    done = list(agent.resume("t-9", approved=True))[-1].data
-    assert done == {"thread_id": "t-9", "approved": True}
+    done = list(agent.resume("t-9", approved=True, actor="supervisor"))[-1].data
+    assert done == {"thread_id": "t-9", "approved": True, "actor": "supervisor"}
 
 
 def test_agent_error_is_reported_after_streamed_events(agent):

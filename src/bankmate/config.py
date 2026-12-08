@@ -43,6 +43,15 @@ class Settings(BaseSettings):
     top_k: int = 6
     max_upload_mb: int = 50
     # MCP-сервер банковских систем; пусто — ветка инструментов отключена
+    # Маскирование персональных данных перед отправкой в LLM:
+    # auto — только для внешних провайдеров (openai, azure); on — всегда; off — никогда
+    pii_masking: Literal["auto", "on", "off"] = "auto"
+
+    # Аутентификация: секрет подписи JWT и пароль демо-пользователей генерирует `make env`
+    jwt_secret: str = ""
+    jwt_ttl_hours: int = 8
+    demo_password: str = ""  # пусто — демо-пользователи не создаются
+
     # Kafka/Redpanda для очереди загрузок; пусто — файлы обрабатываются сразу в шлюзе
     kafka_bootstrap: str = ""
     # agent-service (gRPC); пусто — граф выполняется в процессе шлюза

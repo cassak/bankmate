@@ -21,11 +21,13 @@ message ChatRequest {
   string question = 1;
   repeated HistoryMessage history = 2;
   string thread_id = 3;  // пусто — агент создаст новый
+  string actor = 4;      // сотрудник (из JWT шлюза): в журналы банковских систем
 }
 
 message ResumeRequest {
   string thread_id = 1;
   bool approved = 2;
+  string actor = 3;      // кто принял решение
 }
 
 message AgentEvent {

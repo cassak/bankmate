@@ -21,6 +21,7 @@ log = logging.getLogger("bankmate.mcp")
 _executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="mcp")
 TIMEOUT = 20
 IDEMPOTENCY_META_KEY = "io.bankmate/idempotency-key"
+ACTOR_META_KEY = "io.bankmate/actor"
 
 
 @dataclass(frozen=True)
@@ -84,10 +85,12 @@ class McpBank:
     def tool(self, name: str) -> ToolSpec | None:
         return next((t for t in self.tools() if t.name == name), None)
 
-    def call(self, name: str, arguments: dict, idempotency_key: str | None = None) -> Any:
+    def call(
+        self, name: str, arguments: dict, idempotency_key: str | None = None, actor: str = ""
+    ) -> Any:
         """idempotency_key уходит в _meta запроса: повтор того же вызова (ретрай, повторное
         выполнение узла после сбоя) не создаёт дубль на стороне сервера."""
-        result = _sync(self._call(name, arguments, idempotency_key))
+        result = _sync(self._call(name, arguments, idempotency_key, actor))
         payload = _result_payload(result)
         if result.is_error:
             raise ToolError(payload if isinstance(payload, str) else json.dumps(payload))
@@ -114,7 +117,10 @@ class McpBank:
         log.info("MCP tools: %s", [s.name for s in specs])
         return specs
 
-    async def _call(self, name: str, arguments: dict, idempotency_key: str | None):
-        meta = RequestParamsMeta(**{IDEMPOTENCY_META_KEY: idempotency_key}) if idempotency_key else None
+    async def _call(self, name: str, arguments: dict, idempotency_key: str | None, actor: str):
+        # _meta MCP: служебные данные вызова, которые модель не видит и не может подменить
+        fields = {IDEMPOTENCY_META_KEY: idempotency_key, ACTOR_META_KEY: actor}
+        fields = {k: v for k, v in fields.items() if v}
+        meta = RequestParamsMeta(**fields) if fields else None
         async with self._client() as client:
             return await client.call_tool(name, arguments, meta=meta)

@@ -115,6 +115,7 @@ services:
       LLM_MODEL_KK: ${LLM_MODEL_KK:-}
       MCP_BANK_URL: http://mcp-bank:8100/mcp
       MCP_BANK_TOKEN: ${MCP_BANK_TOKEN:?MCP_BANK_TOKEN is not set - run make env}
+      PII_MASKING: ${PII_MASKING:-auto}  # auto: маскировать только для openai/azure
     extra_hosts: ["host.docker.internal:host-gateway"]
     healthcheck:
       test: ["CMD", "python", "-m", "bankmate.agent_service.health"]

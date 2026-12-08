@@ -48,6 +48,7 @@ CREATE INDEX IF NOT EXISTS chunks_document_idx ON chunks (document_id);
 
 
 def init_schema() -> None:
+    from bankmate.auth import store as auth_store
     from bankmate.genbi.catalog import ensure_reader_role
     from bankmate.mcp_bank.core import ensure_core_role
 
@@ -56,6 +57,9 @@ def init_schema() -> None:
         conn.execute(SCHEMA.format(dim=s.embed_dim))
         ensure_reader_role(conn)  # роль для SQL, сгенерированного GenBI
         ensure_core_role(conn, s.mcp_core_password)  # роль MCP-сервера
+        auth_store.init(conn)  # пользователи и журнал аудита
+        if s.demo_password:
+            auth_store.seed_demo_users(conn, s.demo_password)
 
 
 @lru_cache

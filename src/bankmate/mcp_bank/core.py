@@ -9,6 +9,7 @@ from decimal import Decimal
 
 import psycopg
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
 OPS_SCHEMA = """
 CREATE SCHEMA IF NOT EXISTS ops;
@@ -21,6 +22,15 @@ CREATE TABLE IF NOT EXISTS ops.tickets (
     status      text NOT NULL DEFAULT 'open',
     created_by  text NOT NULL DEFAULT 'bankmate',
     created_at  timestamptz NOT NULL DEFAULT now()
+);
+-- Журнал доступа: кто из сотрудников какие данные клиентов запрашивал (требование банков)
+CREATE TABLE IF NOT EXISTS ops.access_log (
+    id      bigserial PRIMARY KEY,
+    at      timestamptz NOT NULL DEFAULT now(),
+    actor   text NOT NULL,
+    tool    text NOT NULL,
+    args    jsonb NOT NULL DEFAULT '{}',
+    status  text NOT NULL
 );
 -- Ключ идемпотентности: повтор того же подтверждённого вызова не создаёт второй тикет
 ALTER TABLE ops.tickets ADD COLUMN IF NOT EXISTS idempotency_key text;
@@ -71,6 +81,7 @@ def ensure_core_role(conn: psycopg.Connection, password: str) -> None:
     conn.execute(f"GRANT SELECT ON ALL TABLES IN SCHEMA bank TO {CORE_ROLE}")
     conn.execute(f"ALTER DEFAULT PRIVILEGES IN SCHEMA bank GRANT SELECT ON TABLES TO {CORE_ROLE}")
     conn.execute(f"GRANT SELECT, INSERT ON ops.tickets, ops.card_blocks TO {CORE_ROLE}")
+    conn.execute(f"GRANT INSERT ON ops.access_log TO {CORE_ROLE}")  # только запись, без чтения
     conn.execute(f"GRANT USAGE ON ALL SEQUENCES IN SCHEMA ops TO {CORE_ROLE}")
     conn.execute(f"ALTER ROLE {CORE_ROLE} SET statement_timeout = '10s'")
 
@@ -91,6 +102,13 @@ def _clean(value):
 def _rows(conn: psycopg.Connection, sql: str, params=()) -> list[dict]:
     with conn.cursor(row_factory=dict_row) as cur:
         return [_clean(r) for r in cur.execute(sql, params).fetchall()]
+
+
+def log_access(conn: psycopg.Connection, actor: str, tool: str, args: dict, status: str) -> None:
+    conn.execute(
+        "INSERT INTO ops.access_log (actor, tool, args, status) VALUES (%s, %s, %s, %s)",
+        (actor[:100], tool, Jsonb({k: v for k, v in args.items() if v is not None}), status),
+    )
 
 
 def get_client_profile(conn: psycopg.Connection, client_id: int) -> dict:
@@ -211,6 +229,7 @@ def create_ticket(
     client_id: int | None = None,
     priority: str = "normal",
     idempotency_key: str | None = None,
+    created_by: str = "bankmate",
 ) -> dict:
     if priority not in PRIORITIES:
         raise ValueError(f"priority must be one of {', '.join(PRIORITIES)}")
@@ -220,14 +239,16 @@ def create_ticket(
         conn, "SELECT 1 FROM bank.clients WHERE client_id = %s", (client_id,)
     ):
         raise NotFoundError(f"Client {client_id} not found")
-    returning = "ticket_id, client_id, subject, priority, status, created_at::text"
+    returning = "ticket_id, client_id, subject, priority, status, created_by, created_at::text"
     row = _rows(
         conn,
-        f"""INSERT INTO ops.tickets (client_id, subject, description, priority, idempotency_key)
-            VALUES (%s, %s, %s, %s, %s)
+        f"""INSERT INTO ops.tickets
+                (client_id, subject, description, priority, idempotency_key, created_by)
+            VALUES (%s, %s, %s, %s, %s, %s)
             ON CONFLICT (idempotency_key) DO NOTHING
             RETURNING {returning}""",
-        (client_id, subject.strip()[:200], description.strip()[:2000], priority, idempotency_key),
+        (client_id, subject.strip()[:200], description.strip()[:2000], priority,
+         idempotency_key, created_by),
     )
     if row:
         return row[0]
@@ -256,6 +277,7 @@ def block_card(
     reason: str,
     card_id: int | None = None,
     client_id: int | None = None,
+    created_by: str = "bankmate",
 ) -> dict:
     """Блокировка по номеру карты или по клиенту (если у клиента ровно одна карта)."""
     if not reason.strip():
@@ -278,10 +300,10 @@ def block_card(
         raise NotFoundError(f"Card {card_id} not found")
     row = _rows(
         conn,
-        """INSERT INTO ops.card_blocks (card_id, reason) VALUES (%s, %s)
+        """INSERT INTO ops.card_blocks (card_id, reason, created_by) VALUES (%s, %s, %s)
            ON CONFLICT (card_id) DO NOTHING
-           RETURNING block_id, card_id, reason, created_at::text""",
-        (card_id, reason.strip()[:500]),
+           RETURNING block_id, card_id, reason, created_by, created_at::text""",
+        (card_id, reason.strip()[:500], created_by),
     )
     if not row:
         return {"card_id": card_id, "status": "already_blocked"}

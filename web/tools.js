@@ -85,6 +85,14 @@ function renderApproval(el, pending, onDecision) {
   }
   const approve = card.querySelector(".approve");
   approve.textContent = pending.destructive ? "Подтвердить" : "Выполнить";
+  // Подтвердить может только нужная роль (сервер всё равно проверит); отклонить — любой
+  if (pending.required_role && !hasRole(pending.required_role)) {
+    approve.disabled = true;
+    const note = document.createElement("div");
+    note.className = "approval-note";
+    note.textContent = `Подтвердить может ${pending.required_role_name} или выше. Вы можете отклонить.`;
+    card.querySelector(".approval-buttons").before(note);
+  }
   const decide = (approved) => {
     card.querySelectorAll("button").forEach((b) => (b.disabled = true));
     card.classList.add(approved ? "approved" : "rejected");

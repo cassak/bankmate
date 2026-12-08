@@ -156,3 +156,44 @@ button.link:hover { text-decoration: underline; }
 .approval.destructive .approve { background: #b3261e; }
 .approval .reject { background: #fff; color: var(--text); border: 1px solid #ddd; }
 .approval.approved .approval-buttons { color: #2e7d32; }
+
+/* ---------- вход ---------- */
+#login-screen {
+  display: none; position: fixed; inset: 0; z-index: 10; align-items: center; justify-content: center;
+  background: linear-gradient(160deg, var(--brand-dark), var(--brand));
+}
+body.logged-out #login-screen { display: flex; }
+body.logged-out aside, body.logged-out main { visibility: hidden; }
+#login {
+  width: 340px; padding: 32px; border-radius: 18px; background: #fff;
+  display: flex; flex-direction: column; gap: 12px; box-shadow: 0 20px 60px rgb(0 0 0 / 25%);
+}
+#login h1 { margin: 0; color: var(--brand); }
+#login input {
+  padding: 11px 14px; border: 1px solid #ddd; border-radius: 10px; font: inherit;
+}
+#login input:focus { outline: 2px solid var(--brand-tint); border-color: var(--brand); }
+#login button {
+  padding: 11px; border: 0; border-radius: 10px; background: var(--brand); color: #fff;
+  font: inherit; font-weight: 600; cursor: pointer;
+}
+#login-error { color: #b3261e; font-size: 14px; min-height: 18px; }
+.login-hint { font-size: 12px; margin: 0; }
+.user {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin: 0 0 14px; padding: 10px 12px; border-radius: 10px; background: rgb(255 255 255 / 10%);
+}
+.user b { display: block; font-size: 14px; }
+.user span { font-size: 12px; }
+.user button {
+  border: 1px solid rgb(255 255 255 / 35%); background: transparent; color: #fff;
+  border-radius: 8px; padding: 4px 10px; cursor: pointer; font: inherit; font-size: 12px;
+}
+/* Аналитик не загружает и не удаляет файлы (сервер проверяет права и сам) */
+body[data-role="analyst"] #drop, body[data-role="analyst"] aside li button { display: none; }
+.approval-note { font-size: 13px; color: var(--muted); margin-bottom: 8px; }
+.approval button:disabled { opacity: 0.45; cursor: not-allowed; }
+.guardrail-note {
+  margin-top: 8px; padding: 6px 10px; border-radius: 8px; font-size: 12px;
+  background: #fff4e5; color: #8a5300;
+}
