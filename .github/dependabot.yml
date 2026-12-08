@@ -9,6 +9,11 @@ updates:
   - package-ecosystem: docker
     directory: /
     schedule: { interval: weekly }
+    # Версию Python (3.12 → 3.13+) меняем вручную вместе с зависимостями:
+    # не все колёса выходят под новый Python сразу.
+    ignore:
+      - dependency-name: python
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
