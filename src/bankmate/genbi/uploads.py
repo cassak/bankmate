@@ -12,6 +12,7 @@ from pathlib import PurePath
 
 import pandas as pd
 import psycopg
+from psycopg.types.json import Jsonb
 
 SCHEMA = "uploads"
 SUPPORTED = {".csv", ".xlsx"}
@@ -100,7 +101,11 @@ def _quote(text: str) -> str:
     return "'" + text.replace("'", "''") + "'"
 
 
-def load_dataset(conn: psycopg.Connection, filename: str, data: bytes) -> DatasetInfo:
+def load_dataset(
+    conn: psycopg.Connection, filename: str, data: bytes, job_id: str | None = None
+) -> DatasetInfo:
+    """job_id — для обработчика очереди: отметка «задача выполнена» пишется в той же
+    транзакции, что и таблица, поэтому повторная доставка сообщения не создаст дубль."""
     try:
         df = _read(filename, data)
     except DatasetError:
@@ -141,8 +146,14 @@ def load_dataset(conn: psycopg.Connection, filename: str, data: bytes) -> Datase
         with conn.cursor().copy(f'COPY {SCHEMA}."{table}" ({cols}) FROM STDIN') as copy:
             for row in df.itertuples(index=False):
                 copy.write_row([None if pd.isna(v) else _plain(v) for v in row])
+        info = DatasetInfo(table=f"{SCHEMA}.{table}", rows=len(df), columns=names)
+        if job_id:
+            conn.execute(
+                "INSERT INTO ingestion_done (job_id, result) VALUES (%s, %s)",
+                (job_id, Jsonb(info.__dict__)),
+            )
     conn.execute(f'ANALYZE {SCHEMA}."{table}"')
-    return DatasetInfo(table=f"{SCHEMA}.{table}", rows=len(df), columns=names)
+    return info
 
 
 def _plain(v):

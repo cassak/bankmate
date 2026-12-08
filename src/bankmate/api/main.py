@@ -2,23 +2,26 @@ import json
 import logging
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
-from pathlib import Path
+from dataclasses import asdict
+from pathlib import Path, PurePath
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, HTTPException, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from bankmate import db
-from bankmate.agent import graph as agent
+from bankmate.agent.client import AgentUnavailableError, get_agent
+from bankmate.agent.graph import AgentEvent
 from bankmate.agent.memory import get_memory
 from bankmate.config import get_settings
 from bankmate.genbi import catalog, uploads
+from bankmate.ingestion.jobs import TOPICS, Job, UploadEvent, delete_blob, get_jobs, put_blob
+from bankmate.ingestion.kafka import PublishError, get_publisher
+from bankmate.ingestion.processor import PERMANENT_ERRORS, process
 from bankmate.rag import store
-from bankmate.rag.ingest import EmptyDocumentError, ingest_file
-from bankmate.rag.parsers import UnsupportedFileError
-from bankmate.rag.store import Hit
+from bankmate.rag.parsers import SUPPORTED_EXTENSIONS
 
 log = logging.getLogger("bankmate")
 WEB_DIR = Path(__file__).resolve().parents[3] / "web"
@@ -28,7 +31,7 @@ WEB_DIR = Path(__file__).resolve().parents[3] / "web"
 async def lifespan(_: FastAPI):
     db.init_schema()
     db.get_pool()
-    agent.get_graph()
+    get_agent()  # gRPC-канал к agent-service или граф в процессе (AGENT_GRPC_URL пуст)
     yield
     db.get_pool().close()
 
@@ -69,15 +72,15 @@ class ChatResponse(BaseModel):
 MEMORY_SQL_ROWS = 50  # в истории храним усечённый результат — для перерисовки после перезагрузки
 
 
-def _sources(hits: list[Hit]) -> list[Source]:
+def _sources(hits: list[dict]) -> list[Source]:
     return [
         Source(
             n=i,
-            document_id=h.document_id,
-            filename=h.filename,
-            page=h.page,
-            snippet=h.content[:400],
-            score=round(h.score, 4),
+            document_id=h["document_id"],
+            filename=h["filename"],
+            page=h["page"],
+            snippet=h["content"][:400],
+            score=round(h["score"], 4),
         )
         for i, h in enumerate(hits, 1)
     ]
@@ -112,22 +115,70 @@ def health() -> dict:
     with db.get_pool().connection() as conn:
         conn.execute("SELECT 1")
     get_memory().ping()
-    return {"status": "ok", "model": get_settings().llm_model}
+    s = get_settings()
+    return {
+        "status": "ok",
+        "llm": {"provider": s.llm_provider, "model": s.llm_model, "model_kk": s.llm_model_kk},
+        "embeddings": {"provider": s.embed_provider or s.llm_provider, "model": s.embed_model},
+        "agent": "grpc" if s.agent_grpc_url else "in-process",
+        "ingestion": "kafka" if s.kafka_bootstrap else "inline",
+    }
 
 
 # ---------- документы ----------
 
 
-@app.post("/documents", status_code=201)
-def upload_document(file: UploadFile) -> dict:
+def _enqueue(kind: str, file: UploadFile) -> JSONResponse:
+    """Загрузка через очередь: файл → PostgreSQL (claim check), событие → Kafka, ответ 202.
+
+    Без Kafka (KAFKA_BOOTSTRAP пуст) файл обрабатывается сразу и ответ — 201 с результатом.
+    """
     data = file.file.read()
     if len(data) > get_settings().max_upload_mb * 1024 * 1024:
         raise HTTPException(413, "Файл слишком большой")
+    filename = file.filename or ("dataset.csv" if kind == "dataset" else "upload")
+    # Формат проверяем до очереди: ошибку, которую видно по имени файла, отдаём сразу
+    allowed = uploads.SUPPORTED if kind == "dataset" else SUPPORTED_EXTENSIONS
+    if PurePath(filename).suffix.lower() not in allowed:
+        raise HTTPException(422, f"Формат не поддерживается. Поддерживаются: {', '.join(sorted(allowed))}")
+    job = Job(str(uuid4()), kind, filename)
+    publisher = get_publisher()
+
+    if publisher is None:
+        event = UploadEvent(job.job_id, kind, "", filename, len(data))
+        try:
+            job.result, job.status = process(event, data), "done"
+        except PERMANENT_ERRORS as e:
+            raise HTTPException(422, str(e)) from e
+        return JSONResponse(asdict(job), status_code=201)
+
+    with db.get_pool().connection() as conn:
+        blob_id = put_blob(conn, filename, data)
+    get_jobs().save(job)
+    event = UploadEvent(job.job_id, kind, blob_id, filename, len(data))
     try:
-        result = ingest_file(file.filename or "upload", data)
-    except (UnsupportedFileError, EmptyDocumentError) as e:
-        raise HTTPException(422, str(e)) from e
-    return result.__dict__
+        get_publisher().publish(TOPICS[kind], key=job.job_id, value=event.to_bytes())
+    except PublishError as e:
+        log.error("publish failed: %s", e)
+        with db.get_pool().connection() as conn:
+            delete_blob(conn, blob_id)
+        get_jobs().update(job.job_id, status="failed", error="Очередь загрузки недоступна")
+        raise HTTPException(503, "Очередь загрузки недоступна, повторите позже") from e
+    return JSONResponse(asdict(job), status_code=202)
+
+
+@app.post("/documents", status_code=202)
+def upload_document(file: UploadFile) -> JSONResponse:
+    """Документ для базы знаний → задача; статус — GET /jobs/{job_id}."""
+    return _enqueue("document", file)
+
+
+@app.get("/jobs/{job_id}")
+def get_job(job_id: UUID) -> dict:
+    job = get_jobs().get(str(job_id))
+    if job is None:
+        raise HTTPException(404, "Задача не найдена")
+    return asdict(job)
 
 
 @app.get("/documents")
@@ -144,17 +195,10 @@ def remove_document(doc_id: int) -> None:
 # ---------- таблицы для аналитики (GenBI) ----------
 
 
-@app.post("/datasets", status_code=201)
-def upload_dataset(file: UploadFile) -> dict:
-    data = file.file.read()
-    if len(data) > get_settings().max_upload_mb * 1024 * 1024:
-        raise HTTPException(413, "Файл слишком большой")
-    try:
-        with db.get_pool().connection() as conn:
-            info = uploads.load_dataset(conn, file.filename or "dataset.csv", data)
-    except uploads.DatasetError as e:
-        raise HTTPException(422, str(e)) from e
-    return info.__dict__
+@app.post("/datasets", status_code=202)
+def upload_dataset(file: UploadFile) -> JSONResponse:
+    """Таблица CSV/XLSX для аналитики → задача; статус — GET /jobs/{job_id}."""
+    return _enqueue("dataset", file)
 
 
 @app.get("/datasets")
@@ -207,7 +251,11 @@ def chat(req: ChatRequest) -> ChatResponse:
     history = get_memory().load(sid)
     route, query = "rag", req.question
     done: dict = {}
-    for ev in agent.run_stream(agent.get_graph(), req.question, history):
+    try:
+        events = list(get_agent().chat(req.question, history))
+    except AgentUnavailableError as e:
+        raise HTTPException(503, f"Агент недоступен: {e}") from e
+    for ev in events:
         if ev.type == "route":
             route, query = ev.data["route"], ev.data["query"]
         elif ev.type == "done":
@@ -242,7 +290,13 @@ def _sse(event: str, data) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
-def _stream_events(sid: str, question: str, events: Iterator[agent.AgentEvent], route: str):
+def _stream_events(
+    sid: str,
+    question: str,
+    events: Iterator[AgentEvent],
+    route: str,
+    restore_pending: dict | None = None,
+):
     """AgentEvent → SSE; по done сохраняет ход в историю или ожидающее действие."""
     try:
         for ev in events:
@@ -263,6 +317,11 @@ def _stream_events(sid: str, question: str, events: Iterator[agent.AgentEvent], 
                 else:
                     _save_turn(sid, question, d["answer"], route, _sources(d["hits"]),
                                d["sql_result"], d["tools"])  # fmt: skip
+    except AgentUnavailableError as e:
+        log.warning("agent unavailable: %s", e)
+        if restore_pending:  # действие не выполнено — карточка подтверждения остаётся в силе
+            get_memory().set_pending(sid, restore_pending)
+        yield _sse("error", "Агент временно недоступен, повторите позже")
     except Exception as e:  # ошибка посреди стрима — отдаём клиенту, а не рвём соединение
         log.exception("agent stream failed")
         yield _sse("error", str(e))
@@ -280,7 +339,7 @@ def chat_stream(req: ChatRequest) -> StreamingResponse:
 
     def events() -> Iterator[str]:
         yield _sse("session", {"session_id": sid})
-        stream = agent.run_stream(agent.get_graph(), req.question, history)
+        stream = get_agent().chat(req.question, history)
         yield from _stream_events(sid, req.question, stream, "rag")
 
     return StreamingResponse(events(), media_type="text/event-stream")
@@ -296,8 +355,8 @@ def chat_resume_stream(req: ResumeRequest) -> StreamingResponse:
 
     def events() -> Iterator[str]:
         yield _sse("session", {"session_id": sid})
-        stream = agent.resume_stream(agent.get_graph(), pending["thread_id"], req.approved)
-        yield from _stream_events(sid, pending["question"], stream, pending["route"])
+        stream = get_agent().resume(pending["thread_id"], req.approved)
+        yield from _stream_events(sid, pending["question"], stream, pending["route"], pending)
 
     return StreamingResponse(events(), media_type="text/event-stream")
 

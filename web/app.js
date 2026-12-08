@@ -56,22 +56,45 @@ async function loadDatasets() {
 
 const isTable = (name) => /\.(csv|xlsx)$/i.test(name);
 
+// Загрузка идёт через очередь: сервер отвечает 202 + job_id, статус опрашиваем
+async function waitForJob(job, onStatus) {
+  const STATUS = { queued: "в очереди", processing: "обрабатывается" };
+  while (job.status === "queued" || job.status === "processing") {
+    onStatus(STATUS[job.status] + (job.attempts > 1 ? ` (попытка ${job.attempts})` : ""));
+    await new Promise((r) => setTimeout(r, 1000));
+    const res = await fetch(`/jobs/${job.job_id}`);
+    if (!res.ok) return { ...job, status: "failed", error: `статус недоступен (${res.status})` };
+    job = await res.json();
+  }
+  return job;
+}
+
+function uploadSummary(name, job) {
+  if (job.status === "failed") return `${name}: ошибка — ${job.error}`;
+  const r = job.result;
+  if (job.kind === "dataset")
+    return `${name} → ${r.table}: ${r.rows.toLocaleString("ru-RU")} строк. Спросите о ней в чате!`;
+  return r.duplicate ? `${name}: уже загружен` : `${name}: ${r.chunks} чанков`;
+}
+
 async function upload(files) {
+  const status = $("upload-status");
   for (const file of files) {
     const table = isTable(file.name);
-    $("upload-status").textContent = table ? `Загружаю таблицу ${file.name}…` : `Индексирую ${file.name}…`;
+    status.textContent = `Отправляю ${file.name}…`;
     const body = new FormData();
     body.append("file", file);
     const res = await fetch(table ? "/datasets" : "/documents", { method: "POST", body });
     const data = await res.json();
-    if (!res.ok) $("upload-status").textContent = `${file.name}: ${data.detail}`;
-    else if (table) $("upload-status").textContent =
-      `${file.name} → ${data.table}: ${data.rows.toLocaleString("ru-RU")} строк. Спросите о ней в чате!`;
-    else $("upload-status").textContent =
-      data.duplicate ? `${file.name}: уже загружен` : `${file.name}: ${data.chunks} чанков`;
+    if (!res.ok) {
+      status.textContent = `${file.name}: ${data.detail}`;
+      continue;
+    }
+    const job = await waitForJob(data, (s) => (status.textContent = `${file.name}: ${s}…`));
+    status.textContent = uploadSummary(file.name, job);
+    loadDocs();
+    loadDatasets();
   }
-  loadDocs();
-  loadDatasets();
 }
 
 const drop = $("drop");
@@ -80,7 +103,7 @@ drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
 drop.ondragleave = () => drop.classList.remove("over");
 drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove("over"); upload(e.dataTransfer.files); };
 
-// ---------- чат ------// ---------- сессия ----------
+// ---------- сессия ----------
 const SESSION_KEY = "bankmate.session";
 // ?session=<id> открывает конкретный диалог (удобно для отладки и демо)
 let sessionId = new URLSearchParams(location.search).get("session") ?? localStorage.getItem(SESSION_KEY);

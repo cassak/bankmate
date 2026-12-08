@@ -19,7 +19,8 @@ class Settings(BaseSettings):
     memory_max_messages: int = 20
 
     # LLM: любой OpenAI-совместимый провайдер. Ollama отдаёт OpenAI API на /v1.
-    llm_provider: Literal["ollama", "openai", "azure"] = "ollama"
+    # ollama | openai | azure | openai_compatible (vLLM, TGI, LM Studio — любой OpenAI-совместимый)
+    llm_provider: Literal["ollama", "openai", "azure", "openai_compatible"] = "ollama"
     llm_base_url: str = "http://localhost:11434/v1"
     llm_api_key: str = "ollama"
     llm_model: str = "qwen2.5:7b"
@@ -28,6 +29,11 @@ class Settings(BaseSettings):
     llm_temperature: float = 0.1
     azure_api_version: str = "2024-10-21"
 
+    # Эмбеддинги можно брать у другого провайдера, чем чат (например, чат — Azure OpenAI,
+    # эмбеддинги — локальный Hugging Face TEI). Пусто — те же, что у LLM.
+    embed_provider: Literal["ollama", "openai", "azure", "openai_compatible"] | None = None
+    embed_base_url: str | None = None
+    embed_api_key: str | None = None
     embed_model: str = "bge-m3"
     embed_dim: int = 1024
     embed_batch_size: int = 32
@@ -37,6 +43,10 @@ class Settings(BaseSettings):
     top_k: int = 6
     max_upload_mb: int = 50
     # MCP-сервер банковских систем; пусто — ветка инструментов отключена
+    # Kafka/Redpanda для очереди загрузок; пусто — файлы обрабатываются сразу в шлюзе
+    kafka_bootstrap: str = ""
+    # agent-service (gRPC); пусто — граф выполняется в процессе шлюза
+    agent_grpc_url: str = ""
     mcp_bank_url: str = ""
     mcp_bank_token: str = ""  # Bearer-токен MCP-сервера (make env генерирует его в .env)
     mcp_core_password: str = "core"  # пароль роли bankmate_core, под которой работает MCP-сервер

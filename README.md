@@ -2,7 +2,7 @@
 
 Pet-проект: AI-ассистент для сотрудников банка на **локальных LLM**. Работает только на публичных данных или на ваших собственных файлах.
 
-**Статус: этап 4 из 6 — MCP-сервер банковских систем и подтверждение действий человеком.** Дальше по плану: Kafka + gRPC микросервисы, Helm/CI/evals.
+**Статус: этап 5 из 6 — микросервисы: gRPC, Kafka, провайдеры LLM.** Дальше по плану: Helm/Kubernetes, CI, трейсинг, guardrails.
 
 ## Что умеет сейчас
 - Загрузка PDF / DOCX / MD / TXT (drag-and-drop в веб-чате, через API или CLI), дедупликация по SHA-256.
@@ -94,18 +94,55 @@ Pet-проект: AI-ассистент для сотрудников банка
 
 ## Архитектура
 ```
-web-чат ──SSE──► FastAPI ──► LangGraph-агент ───────────────────────────► Redis (память, ожидающие действия)
-                   │           START → route ─┬─ rag   → retrieve → generate ─────────────► END
-                   │                          ├─ sql   → sql_generate ⇄ sql_execute → answer → END
-                   │                          ├─ tools → tools_agent ⇄ tools_exec ⇄ approval → END
-                   │                          │            │ MCP (streamable HTTP)  ⏸ interrupt
-                   │                          │            ▼
-                   │                          │        mcp-bank ──► PostgreSQL: bank.*, ops.*
-                   │                          └─ chat  → chitchat ─────────────────────────► END
-                   │                       checkpointer: PostgreSQL (пауза на подтверждение)
-                   └─► загрузка: parse → chunk → embed ──► PostgreSQL + pgvector (vector + FTS, RRF)
-                                                 LLM: Ollama / OpenAI / Azure (через .env)
+                       ┌──────────── gRPC (стрим событий) ───────────┐
+web-чат ──SSE/REST──► api (шлюз, FastAPI)                        agent (LangGraph)
+                       │  сессии, история ─► Redis                  START → route ─┬─ rag   → retrieve → generate
+                       │  статусы задач ──► Redis                                  ├─ sql   → sql_generate ⇄ execute → answer
+                       │                                                           ├─ tools → agent ⇄ exec ⇄ approval ⏸
+                       │ загрузка файла:                                           └─ chat  → chitchat
+                       │  файл ─► PostgreSQL (claim check)           │ MCP (HTTP + Bearer)   │ checkpointer
+                       │  событие ─► Kafka (Redpanda) ─┐             ▼                       ▼
+                       │                               │          mcp-bank ──► PostgreSQL: bank.* (чтение), ops.*
+                       ▼                               ▼
+                   202 + job_id            ingestion-worker (consumer group)
+                                            parse → chunk → embed ──► PostgreSQL + pgvector
+                                            CSV/XLSX ──► uploads.*        ошибки ──► DLQ
+LLM и эмбеддинги: Ollama / OpenAI / Azure OpenAI / OpenAI-совместимые (vLLM, TGI, HF TEI) — через .env
 ```
+
+| Сервис | Роль | Протокол |
+|---|---|---|
+| `api` | шлюз: веб-чат, REST/SSE, сессии, загрузки, подтверждения | HTTP :8000 |
+| `agent` | LangGraph-агент: роутер, RAG, GenBI, инструменты; без состояния | gRPC :50051 |
+| `ingestion-worker` | парсинг, чанкинг, эмбеддинги, загрузка таблиц | Kafka consumer |
+| `mcp-bank` | mock банковских систем | MCP :8100 |
+| `redpanda` | брокер событий (Kafka API) | Kafka :9092 |
+| `postgres`, `redis` | данные, векторы, checkpointer / сессии, статусы | |
+
+## Микросервисы: gRPC и Kafka
+- **gRPC шлюз ↔ агент** (`proto/bankmate/rpc/agent.proto`): server-streaming `Chat` и `Resume`
+  отдают события агента (маршрут, источники, SQL, вызовы инструментов, токены). Код генерируется
+  из proto при сборке образа. Шлюз владеет сессиями, агент — вычислениями, поэтому агент можно
+  масштабировать репликами. Стандартный gRPC health-check, keepalive, дедлайн 600 с; если
+  пользователь закрыл вкладку, вызов отменяется и граф на сервере останавливается. Если агент
+  недоступен во время подтверждения действия, карточка подтверждения не теряется.
+  Без `AGENT_GRPC_URL` граф выполняется в процессе шлюза (тесты, простой запуск).
+- **Kafka (Redpanda) для загрузок**: шлюз кладёт файл в PostgreSQL, публикует событие со
+  ссылкой на него (claim check: файлы до 50 МБ не помещаются в сообщение Kafka) и сразу
+  отвечает `202 + job_id`; веб-чат показывает статус «в очереди → обрабатывается → готово».
+  - продюсер: `acks=all` + идемпотентность, шлюз отвечает только после подтверждения брокера;
+    брокер недоступен — честный `503`;
+  - воркер: consumer group (3 партиции — до 3 реплик: `docker compose up -d --scale ingestion-worker=3`),
+    ручной commit после обработки (at-least-once), идемпотентная обработка — повторная доставка
+    не создаёт дублей (для таблиц отметка о выполнении пишется в одной транзакции с таблицей);
+  - ошибка в файле — сразу `failed`; временная (БД, сервер эмбеддингов) — 3 попытки с паузой,
+    затем событие уходит в DLQ `bankmate.ingestion.dlq`, файл сохраняется; после устранения
+    причины `make replay-dlq` возвращает события в очередь.
+  Без `KAFKA_BOOTSTRAP` файлы обрабатываются сразу в шлюзе.
+- **Провайдеры LLM**: Ollama, OpenAI, Azure OpenAI и любой OpenAI-совместимый сервер (vLLM,
+  TGI, LM Studio — open-source модели с Hugging Face) переключаются в `.env`; эмбеддинги можно
+  брать у отдельного провайдера (например, чат в Azure, эмбеддинги в локальном HF TEI).
+  Проверено на Ollama; остальные провайдеры покрыты тестами конфигурации (без сетевых вызовов).
 
 ## Быстрый старт
 Нужны Docker и (рекомендуется на Mac) Ollama на хосте — он использует GPU, в Docker на Mac Ollama работает только на CPU.
@@ -117,7 +154,8 @@ ollama pull qwen2.5:7b && ollama pull bge-m3
 ollama pull gemma3:12b          # для ответов на казахском (можно отключить: LLM_MODEL_KK=)
 
 # 2. Запуск
-make up            # создаст .env из .env.example, поднимет Postgres, Redis, MCP-сервер и API
+make up            # создаст .env (и токен MCP), поднимет все сервисы: api, agent, ingestion-worker,
+                   # mcp-bank, Redpanda, Postgres, Redis
 make data          # скачает документы, датасет Berka и UCI Bank Marketing в data/public
 make ingest        # проиндексирует их + data/samples
 make load-bank     # загрузит банковский датасет Berka в PostgreSQL (≈10 с)
@@ -166,14 +204,15 @@ open http://localhost:8000/docs     # Swagger
 ## API
 | Метод | Путь | |
 |---|---|---|
-| POST | `/documents` | загрузить файл (multipart `file`) |
+| POST | `/documents` | загрузить файл (multipart `file`) → `202 {job_id, status}` |
+| GET | `/jobs/{job_id}` | статус загрузки: `queued` → `processing` → `done` / `failed`, результат или ошибка |
 | GET | `/documents` | список документов |
 | DELETE | `/documents/{id}` | удалить |
 | POST | `/chat` | `{"question": "...", "session_id": null}` → ответ, маршрут, запрос, источники, `session_id` |
 | POST | `/chat/stream` | то же, SSE: `session` → `route` → `sources` / `sql_query`→[`sql_error`→`sql_query`]→`sql` / `tool`… → [`approval`] или `token`… [`reset` → `token`…] → `done` |
 | POST | `/chat/resume/stream` | `{"session_id": "...", "approved": true}` — решение по действию, SSE как у `/chat/stream` |
 | GET | `/sessions/{id}/pending` | действие, ожидающее подтверждения (или `null`) |
-| POST | `/datasets` | загрузить таблицу CSV/XLSX для аналитики |
+| POST | `/datasets` | загрузить таблицу CSV/XLSX для аналитики → `202 {job_id, status}` |
 | GET | `/datasets` | таблицы для аналитики (`bank.*`, `uploads.*`) |
 | DELETE | `/datasets/{table}` | удалить загруженную таблицу |
 | GET | `/sessions/{id}/messages` | история диалога из Redis |
@@ -183,7 +222,8 @@ open http://localhost:8000/docs     # Swagger
 MCP-сервер: `http://localhost:8100/mcp` (streamable HTTP, Bearer-токен из `.env`).
 
 ```bash
-curl -F file=@my_policy.pdf localhost:8000/documents
+curl -F file=@my_policy.pdf localhost:8000/documents          # → {"job_id": "...", "status": "queued"}
+curl localhost:8000/jobs/<job_id>                              # → status: done, result: {chunks: …}
 curl -s localhost:8000/chat -H 'Content-Type: application/json' -d '{"question":"Какие лимиты по картам?"}' | jq
 ```
 
@@ -192,6 +232,7 @@ curl -s localhost:8000/chat -H 'Content-Type: application/json' -d '{"question":
 make test        # pytest в контейнере
 make eval-genbi  # точность GenBI на эталонных вопросах
 make eval-tools  # выбор инструментов MCP и подтверждения
+make replay-dlq  # вернуть упавшие загрузки из DLQ в очередь
 make lint    # ruff
 make reset   # удалить базу знаний (нужно при смене EMBED_DIM)
 ```
@@ -210,7 +251,12 @@ src/bankmate/
   genbi/           berka (загрузчик), catalog (схема, роль), sql_guard, executor, chart,
                    prompts, uploads (CSV/XLSX), service
   api/main.py      FastAPI
-  cli.py           python -m bankmate.cli ingest <пути>
+  agent/client.py  как шлюз вызывает агента: gRPC или в процессе
+  agent_service/   gRPC-сервер агента и health-probe
+  ingestion/       события и статусы задач, продюсер Kafka, воркер (ретраи, DLQ), обработка файлов
+  rpc/             код, сгенерированный из proto (в git не хранится)
+  cli.py           python -m bankmate.cli ingest <пути> | load-berka | replay-dlq
+proto/             gRPC-контракт шлюз ↔ агент
 web/               веб-чат (app.js, genbi.js — таблицы и графики, tools.js — вызовы и подтверждения)
 evals/             genbi.jsonl + run_genbi.py, tools.jsonl + run_tools.py
 scripts/           загрузка публичных данных

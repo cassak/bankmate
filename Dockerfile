@@ -11,7 +11,11 @@ print("\n".join(p["dependencies"] + p["optional-dependencies"]["dev"]))
 EOF
 RUN pip install -r /tmp/req.txt
 
+COPY proto ./proto
 COPY src ./src
+# gRPC-код генерируется из proto при сборке (в git не хранится)
+RUN python -m grpc_tools.protoc -I proto --python_out=src --grpc_python_out=src --pyi_out=src \
+    proto/bankmate/rpc/agent.proto
 COPY web ./web
 COPY tests ./tests
 COPY evals ./evals

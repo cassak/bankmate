@@ -52,6 +52,15 @@ def cmd_load_berka(source: str) -> int:
     return 0
 
 
+def cmd_replay_dlq() -> int:
+    from bankmate.config import get_settings
+    from bankmate.ingestion.worker import replay_dlq
+
+    n = replay_dlq(get_settings().kafka_bootstrap)
+    print(f"✓ Возвращено в очередь: {n}")
+    return 0
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="bankmate")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -59,11 +68,14 @@ def main() -> None:
     p_ingest.add_argument("paths", nargs="+")
     p_berka = sub.add_parser("load-berka", help="Загрузить банковский датасет Berka в PostgreSQL")
     p_berka.add_argument("source", nargs="?", default="data/public/berka")
+    sub.add_parser("replay-dlq", help="Вернуть события из DLQ загрузок в очередь")
     args = parser.parse_args()
     if args.cmd == "ingest":
         sys.exit(cmd_ingest(args.paths))
     if args.cmd == "load-berka":
         sys.exit(cmd_load_berka(args.source))
+    if args.cmd == "replay-dlq":
+        sys.exit(cmd_replay_dlq())
 
 
 if __name__ == "__main__":

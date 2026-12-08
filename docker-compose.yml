@@ -55,6 +55,76 @@ services:
       postgres:
         condition: service_healthy
 
+  # Kafka-совместимый брокер (Redpanda: один бинарник, без ZooKeeper, ~0,5 ГБ памяти).
+  # В продакшене — Kafka/MSK/Confluent: клиентский код тот же (Kafka API).
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:v26.3.1
+    command:
+      - redpanda
+      - start
+      - --mode=dev-container
+      - --smp=1
+      - --memory=512M
+      - --overprovisioned
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:19092
+    ports: ["127.0.0.1:19092:19092"]
+    volumes:
+      - redpanda:/var/lib/redpanda/data
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true'"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Обработчик загрузок: читает события из Kafka, парсит/индексирует файлы, грузит таблицы.
+  # Масштабируется репликами: docker compose up -d --scale ingestion-worker=3
+  ingestion-worker:
+    build: .
+    command: ["python", "-m", "bankmate.ingestion.worker"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql://bankmate:bankmate@postgres:5432/bankmate
+      REDIS_URL: redis://redis:6379/0
+      KAFKA_BOOTSTRAP: redpanda:9092
+      LLM_BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:11434/v1}
+      MCP_CORE_PASSWORD: ${MCP_CORE_PASSWORD:-core}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      redpanda:
+        condition: service_healthy
+
+  # LangGraph-агент как отдельный сервис: шлюз (api) вызывает его по gRPC
+  agent:
+    build: .
+    command: ["python", "-m", "bankmate.agent_service.server"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql://bankmate:bankmate@postgres:5432/bankmate
+      GENBI_DATABASE_URL: postgresql://bankmate_reader:${GENBI_READER_PASSWORD:-reader}@postgres:5432/bankmate
+      LLM_BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:11434/v1}
+      LLM_MODEL: ${LLM_MODEL:-qwen2.5:7b}
+      LLM_MODEL_KK: ${LLM_MODEL_KK:-}
+      MCP_BANK_URL: http://mcp-bank:8100/mcp
+      MCP_BANK_TOKEN: ${MCP_BANK_TOKEN:?MCP_BANK_TOKEN is not set - run make env}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    healthcheck:
+      test: ["CMD", "python", "-m", "bankmate.agent_service.health"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   api:
     build: .
     env_file:
@@ -68,8 +138,8 @@ services:
       LLM_BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:11434/v1}
       LLM_MODEL: ${LLM_MODEL:-qwen2.5:7b}
       LLM_MODEL_KK: ${LLM_MODEL_KK:-}
-      MCP_BANK_URL: http://mcp-bank:8100/mcp
-      MCP_BANK_TOKEN: ${MCP_BANK_TOKEN:?MCP_BANK_TOKEN is not set - run make env}
+      AGENT_GRPC_URL: agent:50051
+      KAFKA_BOOTSTRAP: redpanda:9092
       MCP_CORE_PASSWORD: ${MCP_CORE_PASSWORD:-core}
     ports: ["8000:8000"]
     volumes:
@@ -80,7 +150,12 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      agent:
+        condition: service_healthy
+      redpanda:
+        condition: service_healthy
 
 volumes:
   pgdata:
+  redpanda:
   ollama:

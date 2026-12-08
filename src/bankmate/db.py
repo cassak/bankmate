@@ -27,6 +27,20 @@ CREATE TABLE IF NOT EXISTS chunks (
     tsv          tsvector GENERATED ALWAYS AS (to_tsvector('simple', content)) STORED
 );
 
+-- Очередь загрузки (Kafka): файл лежит здесь, в сообщении — только ссылка (claim check)
+CREATE TABLE IF NOT EXISTS ingestion_blobs (
+    id          UUID PRIMARY KEY,
+    filename    TEXT NOT NULL,
+    data        BYTEA NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+-- Выполненные задачи: идемпотентный обработчик при повторной доставке сообщения
+CREATE TABLE IF NOT EXISTS ingestion_done (
+    job_id      TEXT PRIMARY KEY,
+    result      JSONB NOT NULL,
+    done_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE INDEX IF NOT EXISTS chunks_embedding_idx ON chunks USING hnsw (embedding vector_cosine_ops);
 CREATE INDEX IF NOT EXISTS chunks_tsv_idx ON chunks USING gin (tsv);
 CREATE INDEX IF NOT EXISTS chunks_document_idx ON chunks (document_id);

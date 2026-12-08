@@ -1,4 +1,4 @@
-.PHONY: env up up-docker-llm down reset data ingest load-bank eval-genbi eval-tools test lint logs
+.PHONY: env up up-docker-llm down reset data ingest load-bank eval-genbi eval-tools replay-dlq test lint logs
 
 env:
 	@test -f .env || cp .env.example .env
@@ -26,11 +26,14 @@ ingest:            ## Загрузить публичные документы �
 load-bank:         ## Загрузить банковский датасет Berka (≈1 млн транзакций) для GenBI
 	docker compose exec api python -m bankmate.cli load-berka data/public/berka
 
+replay-dlq:        ## Вернуть упавшие загрузки из DLQ в очередь (после устранения причины)
+	docker compose exec api python -m bankmate.cli replay-dlq
+
 eval-genbi:        ## Точность GenBI на эталонных вопросах (execution accuracy)
-	docker compose exec api python evals/run_genbi.py
+	docker compose exec agent python evals/run_genbi.py
 
 eval-tools:        ## Точность выбора инструментов MCP и подтверждений
-	docker compose exec api python evals/run_tools.py
+	docker compose exec agent python evals/run_tools.py
 
 test: env
 	docker compose run --rm --no-deps api pytest -q

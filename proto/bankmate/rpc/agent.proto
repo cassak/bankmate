@@ -1,0 +1,37 @@
+// Контракт gateway ↔ agent-service.
+// Шлюз (FastAPI) владеет сессиями и историей, агент — вычислениями (LangGraph, LLM, MCP).
+// Ответ стримится событиями: то же, что шлюз отдаёт браузеру по SSE.
+syntax = "proto3";
+
+package bankmate.rpc.v1;
+
+service AgentService {
+  // Вопрос пользователя → поток событий агента (route, sources, sql, tool, token, …, done)
+  rpc Chat(ChatRequest) returns (stream AgentEvent);
+  // Решение сотрудника по действию, ожидающему подтверждения → продолжение графа
+  rpc Resume(ResumeRequest) returns (stream AgentEvent);
+}
+
+message HistoryMessage {
+  string role = 1;     // user | assistant
+  string content = 2;
+}
+
+message ChatRequest {
+  string question = 1;
+  repeated HistoryMessage history = 2;
+  string thread_id = 3;  // пусто — агент создаст новый
+}
+
+message ResumeRequest {
+  string thread_id = 1;
+  bool approved = 2;
+}
+
+message AgentEvent {
+  // route | sources | sql_query | sql_error | sql | tool | approval | token | reset | done
+  string type = 1;
+  // Данные события в JSON: их форма зависит от типа (таблица GenBI, результат инструмента…)
+  // и уже описана в API шлюза, поэтому в proto они не дублируются
+  string data_json = 2;
+}
