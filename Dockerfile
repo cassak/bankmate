@@ -1,7 +1,7 @@
 # Многостадийная сборка:
 #   runtime (по умолчанию) — для Kubernetes: только рабочие зависимости, без тестов, не root
 #   dev                    — для docker compose: + pytest/ruff, тесты и evals
-FROM python:3.12-slim AS base
+FROM python:3.15-slim AS base
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/app/src PIP_NO_CACHE_DIR=1
 # Исправления безопасности ОС (openssl и т.п.) — не ждём нового базового образа
 RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/*
