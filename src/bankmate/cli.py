@@ -40,12 +40,14 @@ def cmd_load_berka(source: str) -> int:
     from bankmate.config import get_settings
     from bankmate.genbi import berka
     from bankmate.genbi.catalog import ensure_reader_role
+    from bankmate.mcp_bank.core import ensure_core_role
 
     db.init_schema()
     print(f"Загружаю датасет Berka из {source} в схему bank…")
     with psycopg.connect(get_settings().database_url, autocommit=True) as conn:
         counts = berka.load(conn, Path(source))
         ensure_reader_role(conn)  # права на только что созданные таблицы
+        ensure_core_role(conn, get_settings().mcp_core_password)
     print(f"✓ Готово: {sum(counts.values()):,} строк".replace(",", " "))
     return 0
 

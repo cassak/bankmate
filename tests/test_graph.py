@@ -3,10 +3,13 @@ from langchain_core.language_models.fake_chat_models import (
     GenericFakeChatModel,
 )
 from langchain_core.messages import AIMessage
+from langgraph.checkpoint.memory import InMemorySaver
 
-from bankmate.agent.graph import build_graph, run, run_stream
+from bankmate.agent.graph import build_graph, resume_stream, run, run_stream
+from bankmate.agent.tools import REJECTED
 from bankmate.genbi.executor import QueryResult
 from bankmate.genbi.service import QueryError
+from bankmate.mcp_bank.client import ToolSpec
 from bankmate.rag.store import Hit
 
 HIT = Hit(1, 10, "policy.md", None, "Gold: 1 000 000 ₸ в сутки", 0.9)
@@ -210,3 +213,142 @@ def test_answer_lang_ignored_without_explicit_request():
     g = _graph('{"route": "chat", "query": "Что такое LCR?", "answer_lang": "en"}', "LCR — это норматив.")
     route = next(e for e in run_stream(g, "Что такое LCR по Basel III?", []) if e.type == "route")
     assert route.data["lang"] == "ru"
+
+
+# ---------- инструменты банковских систем (MCP) + human-in-the-loop ----------
+
+
+class FakeToolModel(GenericFakeChatModel):
+    def bind_tools(self, tools, **kwargs):
+        return self
+
+
+class FakeBank:
+    def __init__(self, fail: bool = False):
+        self.calls: list[tuple[str, dict]] = []
+        self.keys: list[str | None] = []
+        self.fail = fail
+        self.specs = [
+            ToolSpec("get_client_profile", "profile", {"type": "object"}, True, False),
+            ToolSpec("create_ticket", "ticket", {"type": "object"}, False, False),
+        ]
+
+    def tools(self):
+        if self.fail:
+            raise ConnectionError("mcp-bank is down")
+        return self.specs
+
+    def tool(self, name):
+        return next((t for t in self.specs if t.name == name), None)
+
+    def call(self, name, arguments, idempotency_key=None):
+        self.calls.append((name, arguments))
+        self.keys.append(idempotency_key)
+        return {"client_id": 2, "region": "Prague"} if name == "get_client_profile" else {
+            "ticket_id": 1, "status": "open"}
+
+
+def _call(name: str, args: dict, i: int = 1) -> AIMessage:
+    return AIMessage(content="", tool_calls=[{"id": f"c{i}", "name": name, "args": args}])
+
+
+def _tools_graph(steps: list[AIMessage], bank: FakeBank):
+    router_llm = FakeListChatModel(
+        responses=['{"route": "tools", "query": "Клиент 2"}'] * 3
+    )
+    model = FakeToolModel(messages=iter(steps))
+    return build_graph(router_llm, model, lambda q: [], bank=bank, checkpointer=InMemorySaver())
+
+
+def test_read_only_tool_runs_without_approval():
+    bank = FakeBank()
+    g = _tools_graph(
+        [_call("get_client_profile", {"client_id": 2}),
+         AIMessage(content="Клиент 2 живёт в регионе Prague, счёт открыт в 1993 году.")],
+        bank,
+    )  # fmt: skip
+    events = list(run_stream(g, "Покажи профиль клиента 2", []))
+    types = [e.type for e in events]
+    assert "approval" not in types
+    assert bank.calls == [("get_client_profile", {"client_id": 2})]
+    tool = next(e.data for e in events if e.type == "tool")
+    assert tool["status"] == "done" and tool["result"]["region"] == "Prague"
+    done = events[-1].data
+    assert done["pending"] is None
+    assert "Prague" in done["answer"]
+
+
+def test_write_tool_waits_for_approval_then_executes():
+    bank = FakeBank()
+    g = _tools_graph(
+        [_call("create_ticket", {"subject": "Проверка", "client_id": 2}),
+         AIMessage(content="Тикет номер 1 создан, статус — открыт.")],
+        bank,
+    )  # fmt: skip
+    events = list(run_stream(g, "Создай тикет по клиенту 2", [], thread_id="t1"))
+    approval = next(e.data for e in events if e.type == "approval")
+    assert approval["tool"] == "create_ticket"
+    assert approval["args"] == {"subject": "Проверка", "client_id": 2}
+    assert events[-1].data["pending"]["thread_id"] == "t1"
+    assert bank.calls == []  # до подтверждения ничего не выполнено
+
+    resumed = list(resume_stream(g, "t1", approved=True))
+    assert bank.calls == [("create_ticket", {"subject": "Проверка", "client_id": 2})]
+    assert bank.keys == ["t1:c1"]  # ключ идемпотентности: диалог + id вызова
+    tools = [e.data for e in resumed if e.type == "tool"]
+    assert [t["status"] for t in tools] == ["done"]  # прошлые вызовы не дублируются
+    assert "Тикет" in resumed[-1].data["answer"]
+    assert resumed[-1].data["pending"] is None
+
+
+def test_rejected_action_is_not_executed():
+    bank = FakeBank()
+    g = _tools_graph(
+        [_call("create_ticket", {"subject": "Проверка"}),
+         AIMessage(content="Создание тикета отменено сотрудником.")],
+        bank,
+    )  # fmt: skip
+    list(run_stream(g, "Создай тикет", [], thread_id="t2"))
+    resumed = list(resume_stream(g, "t2", approved=False))
+    assert bank.calls == []
+    assert next(e.data for e in resumed if e.type == "tool")["status"] == "rejected"
+    messages = g.get_state({"configurable": {"thread_id": "t2"}}).values["tool_messages"]
+    assert messages[-2].content == REJECTED
+
+
+def test_unavailable_bank_systems_are_reported():
+    g = _tools_graph([], FakeBank(fail=True))
+    done = list(run_stream(g, "Покажи профиль клиента 2", []))[-1].data
+    assert "недоступны" in done["answer"]
+
+
+def test_tools_route_without_bank_falls_back():
+    g = _graph('{"route": "tools", "query": "Клиент 2"}', "Ответ [1]")
+    route = next(e for e in run_stream(g, "Клиент 2", []) if e.type == "route")
+    assert route.data["route"] == "rag"
+
+
+def test_action_with_invented_id_is_not_shown_for_approval():
+    bank = FakeBank()
+    g = _tools_graph(
+        [_call("create_ticket", {"subject": "x", "client_id": 777}),
+         AIMessage(content="Не нашёл такого клиента, уточните номер клиента.")],
+        bank,
+    )  # fmt: skip
+    events = list(run_stream(g, "Создай тикет по этому клиенту", []))
+    assert "approval" not in [e.type for e in events]
+    tool = next(e.data for e in events if e.type == "tool")
+    assert tool["status"] == "error" and "client_id=777" in tool["error"]
+    assert bank.calls == []
+
+
+def test_last_language_retry_uses_fallback_model():
+    router_llm = FakeListChatModel(responses=['{"route": "chat", "query": "Привет"}'])
+    drifting = GenericFakeChatModel(
+        messages=iter([AIMessage(content="Привет! Хорошо,谢谢")] * 2)
+    )
+    fallback = GenericFakeChatModel(messages=iter([AIMessage(content="Привет! Всё хорошо, спасибо.")]))
+    g = build_graph(router_llm, drifting, lambda q: [], fallback_llm=fallback)
+    events = list(run_stream(g, "Привет! как дела?", []))
+    assert [e.type for e in events].count("reset") == 2
+    assert events[-1].data["answer"] == "Привет! Всё хорошо, спасибо."

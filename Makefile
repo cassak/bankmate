@@ -1,7 +1,9 @@
-.PHONY: env up up-docker-llm down reset data ingest load-bank eval-genbi test lint logs
+.PHONY: env up up-docker-llm down reset data ingest load-bank eval-genbi eval-tools test lint logs
 
 env:
 	@test -f .env || cp .env.example .env
+	@# Токен MCP-сервера генерируется локально и в git не попадает (.env в .gitignore)
+	@grep -q '^MCP_BANK_TOKEN=.' .env || echo "MCP_BANK_TOKEN=$$(openssl rand -hex 24)" >> .env
 
 up: env            ## API + Postgres; LLM — Ollama на хосте (см. .env)
 	docker compose up -d --build
@@ -26,6 +28,9 @@ load-bank:         ## Загрузить банковский датасет Ber
 
 eval-genbi:        ## Точность GenBI на эталонных вопросах (execution accuracy)
 	docker compose exec api python evals/run_genbi.py
+
+eval-tools:        ## Точность выбора инструментов MCP и подтверждений
+	docker compose exec api python evals/run_tools.py
 
 test: env
 	docker compose run --rm --no-deps api pytest -q

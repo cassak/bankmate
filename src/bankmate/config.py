@@ -36,6 +36,10 @@ class Settings(BaseSettings):
     chunk_overlap: int = 150
     top_k: int = 6
     max_upload_mb: int = 50
+    # MCP-сервер банковских систем; пусто — ветка инструментов отключена
+    mcp_bank_url: str = ""
+    mcp_bank_token: str = ""  # Bearer-токен MCP-сервера (make env генерирует его в .env)
+    mcp_core_password: str = "core"  # пароль роли bankmate_core, под которой работает MCP-сервер
 
 
 @lru_cache

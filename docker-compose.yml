@@ -35,6 +35,26 @@ services:
     depends_on: [ollama]
     profiles: [ollama]
 
+  # MCP-сервер «банковских систем»: агент ходит к нему по протоколу MCP (streamable HTTP).
+  # Порт открыт только на localhost (для Claude Code / MCP Inspector), доступ — по Bearer-токену.
+  # В БД — роль bankmate_core с минимальными правами (её создаёт API при старте).
+  mcp-bank:
+    build: .
+    command: ["python", "-m", "bankmate.mcp_bank.server"]
+    environment:
+      DATABASE_URL: postgresql://bankmate_core:${MCP_CORE_PASSWORD:-core}@postgres:5432/bankmate
+      MCP_BANK_TOKEN: ${MCP_BANK_TOKEN:?MCP_BANK_TOKEN is not set - run make env}
+      MCP_PORT: "8100"
+    ports: ["127.0.0.1:8100:8100"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('localhost', 8100), 2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   api:
     build: .
     env_file:
@@ -48,6 +68,9 @@ services:
       LLM_BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:11434/v1}
       LLM_MODEL: ${LLM_MODEL:-qwen2.5:7b}
       LLM_MODEL_KK: ${LLM_MODEL_KK:-}
+      MCP_BANK_URL: http://mcp-bank:8100/mcp
+      MCP_BANK_TOKEN: ${MCP_BANK_TOKEN:?MCP_BANK_TOKEN is not set - run make env}
+      MCP_CORE_PASSWORD: ${MCP_CORE_PASSWORD:-core}
     ports: ["8000:8000"]
     volumes:
       - ./data:/app/data

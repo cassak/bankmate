@@ -35,3 +35,15 @@ def test_ttl_is_set_and_clear_works():
     assert 0 < m.r.ttl(m._key("s")) <= 3600
     m.clear("s")
     assert m.load("s") == []
+
+
+def test_pending_action_can_be_taken_only_once():
+    import fakeredis
+
+    from bankmate.agent.memory import ChatMemory
+
+    m = ChatMemory(fakeredis.FakeRedis(decode_responses=True), 60, 10)
+    m.set_pending("s", {"thread_id": "t", "tool": "create_ticket"})
+    assert m.get_pending("s")["tool"] == "create_ticket"
+    assert m.pop_pending("s")["thread_id"] == "t"
+    assert m.pop_pending("s") is None

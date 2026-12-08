@@ -30,7 +30,26 @@ class ChatMemory:
         pipe.execute()
 
     def clear(self, session_id: str) -> None:
-        self.r.delete(self._key(session_id))
+        self.r.delete(self._key(session_id), self._pending_key(session_id))
+
+    # ---------- действие, ожидающее подтверждения сотрудника ----------
+
+    @staticmethod
+    def _pending_key(session_id: str) -> str:
+        return f"bankmate:pending:{session_id}"
+
+    def set_pending(self, session_id: str, pending: dict) -> None:
+        self.r.set(self._pending_key(session_id), json.dumps(pending, ensure_ascii=False),
+                   ex=self.ttl)  # fmt: skip
+
+    def get_pending(self, session_id: str) -> dict | None:
+        raw = self.r.get(self._pending_key(session_id))
+        return json.loads(raw) if raw else None
+
+    def pop_pending(self, session_id: str) -> dict | None:
+        """Атомарно забирает ожидающее действие: одно подтверждение — одно выполнение."""
+        raw = self.r.getdel(self._pending_key(session_id))
+        return json.loads(raw) if raw else None
 
     def ping(self) -> bool:
         return bool(self.r.ping())

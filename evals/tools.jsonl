@@ -1,0 +1,14 @@
+{"id": "profile_ru", "question": "Покажи профиль клиента 41", "calls": [["get_client_profile", {"client_id": 41}]]}
+{"id": "profile_en", "question": "Show me the profile of client 9", "calls": [["get_client_profile", {"client_id": 9}]]}
+{"id": "profile_kk", "question": "41 клиенттің профилін көрсет", "calls": [["get_client_profile", {"client_id": 41}]]}
+{"id": "tx_account", "question": "Последние 5 операций по счёту 19", "calls": [["get_account_transactions", {"account_id": 19, "limit": 5}]]}
+{"id": "tx_client", "question": "Покажи последние 3 транзакции клиента 2378", "calls": [["get_account_transactions", {"client_id": 2378, "limit": 3}]]}
+{"id": "tx_period", "question": "Операции по счёту 2 за март 1998 года", "calls": [["get_account_transactions", {"account_id": 2, "date_from": "1998-03-01", "date_to": "1998-03-31"}]]}
+{"id": "loan_ru", "question": "Какой статус кредита по счёту 2?", "calls": [["get_loan_status", {"account_id": 2}]]}
+{"id": "loan_en", "question": "Show the loan status for account 19", "calls": [["get_loan_status", {"account_id": 19}]]}
+{"id": "tickets", "question": "Какие тикеты открыты по клиенту 2?", "calls": [["list_tickets", {"client_id": 2}]]}
+{"id": "ticket_create", "question": "Создай тикет на проверку операций клиента 2, приоритет high", "calls": [["create_ticket", {"client_id": 2, "priority": "high"}]], "approval": true}
+{"id": "ticket_en", "question": "Create a ticket for client 13 to review loan documents", "calls": [["create_ticket", {"client_id": 13}]], "approval": true}
+{"id": "block_card", "question": "Заблокируй карту клиента 41: клиент сообщил о краже", "calls": [["block_card", {"client_id": 41}]], "approval": true}
+{"id": "block_card_id", "question": "Заблокируй карту 3, подозрение на мошенничество", "calls": [["block_card", {"card_id": 3}]], "approval": true}
+{"id": "unknown_client", "question": "Профиль клиента 999999", "calls": [["get_client_profile", {"client_id": 999999}]]}

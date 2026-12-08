@@ -2,14 +2,15 @@
 
 Pet-проект: AI-ассистент для сотрудников банка на **локальных LLM**. Работает только на публичных данных или на ваших собственных файлах.
 
-**Статус: этап 3 из 6 — GenBI (вопросы к данным банка на естественном языке).** Дальше по плану: MCP-сервер банковских систем, Kafka + gRPC микросервисы, Helm/CI/evals.
+**Статус: этап 4 из 6 — MCP-сервер банковских систем и подтверждение действий человеком.** Дальше по плану: Kafka + gRPC микросервисы, Helm/CI/evals.
 
 ## Что умеет сейчас
 - Загрузка PDF / DOCX / MD / TXT (drag-and-drop в веб-чате, через API или CLI), дедупликация по SHA-256.
 - Чанкинг с перекрытием и сохранением номеров страниц, эмбеддинги `bge-m3` (мультиязычные: RU/KZ/EN).
 - **Гибридный поиск** в PostgreSQL: pgvector (HNSW, cosine) + full-text, объединение через Reciprocal Rank Fusion.
 - Ответ со ссылками `[1]`, `[2]` на фрагменты и страницы; честное «нет ответа в документах».
-- **LangGraph-агент**: роутер выбирает маршрут (`rag` — по документам, `chat` — диалог) и переписывает
+- **LangGraph-агент**: роутер выбирает маршрут (`rag` — по документам, `sql` — аналитика,
+  `tools` — банковские системы по MCP, `chat` — диалог) и переписывает
   уточняющие вопросы в самостоятельные («а для Platinum?» → «Лимит снятия наличных по карте Platinum»).
 - **Память диалога в Redis** (TTL 24 ч, последние 20 сообщений): история переживает перезагрузку страницы.
 - Стриминг шагов агента (SSE): маршрут → найденные источники → токены ответа.
@@ -33,13 +34,53 @@ Pet-проект: AI-ассистент для сотрудников банка
 - **Eval**: 20 вопросов (ru/en/kk) с эталонным SQL, сравнение по результату выполнения:
   `make eval-genbi` → **100% execution accuracy** (qwen2.5:7b + gemma3:12b для kk).
 
+## Банковские системы по MCP + подтверждение человеком
+- **MCP-сервер** `mcp-bank` (официальный Python SDK, streamable HTTP, порт 8100) — mock АБС, CRM
+  и сервис-деска поверх данных Berka. Отдельный сервис: агент ходит к нему по протоколу MCP.
+
+  | Инструмент | Аннотация MCP | Что делает |
+  |---|---|---|
+  | `get_client_profile` | readOnly | профиль: счета с балансом, карты, кредиты, открытые тикеты |
+  | `get_account_transactions` | readOnly | операции счёта или всех счетов клиента, фильтр по датам |
+  | `get_loan_status` | readOnly | сумма, срок, платёж, дата погашения, статус кредита |
+  | `list_tickets` | readOnly | тикеты сервис-деска |
+  | `create_ticket` | write | создать тикет (схема `ops`) |
+  | `block_card` | destructive | заблокировать карту |
+- **Агент** (ветка `tools`): ReAct-цикл с tool calling. Чтение выполняется сразу; вызов,
+  меняющий данные, **останавливает граф** (`interrupt` LangGraph) — в чате появляется карточка
+  с действием и аргументами. Решение «Подтвердить/Отклонить» продолжает граф с того же места
+  (`Command(resume=...)`). Что требует подтверждения, агент узнаёт из аннотаций MCP
+  (`readOnlyHint`/`destructiveHint`), а не из списка в коде.
+- **Надёжность подтверждений**: состояние графа на паузе — в PostgreSQL (checkpointer),
+  переживает рестарт API; `thread_id` хранится на сервере (Redis), клиенту не отдаётся;
+  подтверждение одноразовое (`GETDEL`) и действует только в своей сессии.
+- **Безопасность MCP-сервера**: подтверждение делает агент, поэтому прямой доступ к серверу
+  в обход агента закрыт:
+  - каждый запрос — с `Authorization: Bearer <MCP_BANK_TOKEN>` (токен генерирует `make env`,
+    сравнение за постоянное время); без токена сервер не запускается; порт открыт только
+    на localhost;
+  - в БД сервер работает под ролью `bankmate_core`: чтение `bank`, только `INSERT` в
+    `ops.tickets`/`ops.card_blocks`; без `UPDATE`/`DELETE`, без доступа к документам и
+    загруженным таблицам;
+  - `create_ticket` идемпотентен: ключ (диалог + id вызова) передаётся в `_meta` запроса MCP,
+    модель его не видит; повтор после сбоя возвращает уже созданный тикет, а не дубль.
+- **Защита от выдуманных id**: если id в аргументах действия не встречался ни в запросе, ни в
+  результатах инструментов, действие даже не показывается человеку — модель получает ошибку и
+  должна сначала найти настоящий id.
+- **Eval**: 14 сценариев (ru/en/kk; чтение, тикеты, блокировка, несуществующий клиент) —
+  маршрут, инструмент, аргументы и наличие подтверждения: `make eval-tools` → **100%**.
+- Сервер можно подключить и к другим MCP-клиентам, например к Claude Code (токен — из `.env`):
+  `claude mcp add --transport http bankmate-bank http://localhost:8100/mcp --header "Authorization: Bearer <MCP_BANK_TOKEN>"`.
+
 ## Языки: казахский, русский, английский
 - **Язык вопроса** определяется до вызова LLM (lingua + алфавит). На других языках
   (немецкий, китайский, украинский…) — вежливый отказ на трёх языках, без вызова модели.
 - **Явная просьба** («переведи на английский», «ответь на казахском») меняет язык ответа.
 - **Защита от дрейфа**: мультиязычные модели иногда переходят на китайский/корейский посреди
   ответа. Ответ проверяется на лету; при чужой письменности или не том языке генерация
-  прерывается, клиенту уходит событие `reset`, и ответ генерируется заново со строгой инструкцией.
+  прерывается, клиенту уходит событие `reset`, и ответ генерируется заново со строгой инструкцией
+  и более высокой температурой; последняя попытка — на модели другого семейства (Gemma 3),
+  которая не повторяет дрейф Qwen.
 - **Модель по языку**: Qwen 2.5 7B быстрая и точная на русском и английском, но слабо пишет
   на казахском, поэтому казахские диалоги обслуживает Gemma 3 12B (`LLM_MODEL_KK`).
   Роутер и ответ одного языка — на одной модели, чтобы на 16 ГБ Mac не перегружать модели.
@@ -53,10 +94,15 @@ Pet-проект: AI-ассистент для сотрудников банка
 
 ## Архитектура
 ```
-web-чат ──SSE──► FastAPI ──► LangGraph-агент ─────────────────────────────► Redis (память)
-                   │           START → route ─┬─ rag  → retrieve → generate → END
-                   │                          └─ chat → chitchat ──────────→ END
-                   │                                       │
+web-чат ──SSE──► FastAPI ──► LangGraph-агент ───────────────────────────► Redis (память, ожидающие действия)
+                   │           START → route ─┬─ rag   → retrieve → generate ─────────────► END
+                   │                          ├─ sql   → sql_generate ⇄ sql_execute → answer → END
+                   │                          ├─ tools → tools_agent ⇄ tools_exec ⇄ approval → END
+                   │                          │            │ MCP (streamable HTTP)  ⏸ interrupt
+                   │                          │            ▼
+                   │                          │        mcp-bank ──► PostgreSQL: bank.*, ops.*
+                   │                          └─ chat  → chitchat ─────────────────────────► END
+                   │                       checkpointer: PostgreSQL (пауза на подтверждение)
                    └─► загрузка: parse → chunk → embed ──► PostgreSQL + pgvector (vector + FTS, RRF)
                                                  LLM: Ollama / OpenAI / Azure (через .env)
 ```
@@ -71,7 +117,7 @@ ollama pull qwen2.5:7b && ollama pull bge-m3
 ollama pull gemma3:12b          # для ответов на казахском (можно отключить: LLM_MODEL_KK=)
 
 # 2. Запуск
-make up            # создаст .env из .env.example, поднимет Postgres + API
+make up            # создаст .env из .env.example, поднимет Postgres, Redis, MCP-сервер и API
 make data          # скачает документы, датасет Berka и UCI Bank Marketing в data/public
 make ingest        # проиндексирует их + data/samples
 make load-bank     # загрузит банковский датасет Berka в PostgreSQL (≈10 с)
@@ -109,6 +155,11 @@ open http://localhost:8000/docs     # Swagger
 - Перетащите `data/public/uci/bank_marketing.csv` в чат → «Доля согласившихся на депозит в
   bank_marketing по профессиям, топ-5».
 - «Удали все кредиты» → отказ: доступ только на чтение.
+- Банковские системы: «Покажи профиль клиента 41» → «последние 5 операций по его счёту» →
+  «Заблокируй его карту: клиент сообщил о краже» → карточка подтверждения.
+- «Создай тикет на проверку операций клиента 2, приоритет high» → «Подтвердить»/«Отклонить».
+- «Какой статус кредита по счёту 19?», «Show me the profile of client 9», «41 клиенттің профилін көрсет».
+- «Профиль клиента 999999» → честное «клиент не найден».
 
 Конкретный диалог можно открыть по ссылке `http://localhost:8000/?session=<id>`.
 
@@ -119,13 +170,17 @@ open http://localhost:8000/docs     # Swagger
 | GET | `/documents` | список документов |
 | DELETE | `/documents/{id}` | удалить |
 | POST | `/chat` | `{"question": "...", "session_id": null}` → ответ, маршрут, запрос, источники, `session_id` |
-| POST | `/chat/stream` | то же, SSE: `session` → `route` → `sources` или `sql_query`→[`sql_error`→`sql_query`]→`sql` → `token`… [`reset` → `token`…] → `done` |
+| POST | `/chat/stream` | то же, SSE: `session` → `route` → `sources` / `sql_query`→[`sql_error`→`sql_query`]→`sql` / `tool`… → [`approval`] или `token`… [`reset` → `token`…] → `done` |
+| POST | `/chat/resume/stream` | `{"session_id": "...", "approved": true}` — решение по действию, SSE как у `/chat/stream` |
+| GET | `/sessions/{id}/pending` | действие, ожидающее подтверждения (или `null`) |
 | POST | `/datasets` | загрузить таблицу CSV/XLSX для аналитики |
 | GET | `/datasets` | таблицы для аналитики (`bank.*`, `uploads.*`) |
 | DELETE | `/datasets/{table}` | удалить загруженную таблицу |
 | GET | `/sessions/{id}/messages` | история диалога из Redis |
 | DELETE | `/sessions/{id}` | очистить диалог |
 | GET | `/health` | проверка БД |
+
+MCP-сервер: `http://localhost:8100/mcp` (streamable HTTP, Bearer-токен из `.env`).
 
 ```bash
 curl -F file=@my_policy.pdf localhost:8000/documents
@@ -136,6 +191,7 @@ curl -s localhost:8000/chat -H 'Content-Type: application/json' -d '{"question":
 ```bash
 make test        # pytest в контейнере
 make eval-genbi  # точность GenBI на эталонных вопросах
+make eval-tools  # выбор инструментов MCP и подтверждения
 make lint    # ruff
 make reset   # удалить базу знаний (нужно при смене EMBED_DIM)
 ```
@@ -146,15 +202,17 @@ src/bankmate/
   config.py        настройки из .env
   llm.py           провайдер-абстракция (LangChain chat-модель, эмбеддинги)
   language.py      языковая политика: детектор kk/ru/en, проверка ответа
-  agent/           graph.py (LangGraph, защита от дрейфа), router.py, memory.py (Redis)
+  agent/           graph.py (LangGraph, защита от дрейфа, HITL), router.py, tools.py,
+                   memory.py (Redis: история и ожидающие действия)
+  mcp_bank/        server.py (MCP-сервер), core.py (mock АБС/CRM/сервис-деск), client.py
   db.py            схема и пул соединений
   rag/             parsers, chunker, store (гибридный поиск), ingest, answer (промпты)
   genbi/           berka (загрузчик), catalog (схема, роль), sql_guard, executor, chart,
                    prompts, uploads (CSV/XLSX), service
   api/main.py      FastAPI
   cli.py           python -m bankmate.cli ingest <пути>
-web/               веб-чат (app.js, genbi.js — таблицы и графики)
-evals/             genbi.jsonl + run_genbi.py
+web/               веб-чат (app.js, genbi.js — таблицы и графики, tools.js — вызовы и подтверждения)
+evals/             genbi.jsonl + run_genbi.py, tools.jsonl + run_tools.py
 scripts/           загрузка публичных данных
 tests/
 ```

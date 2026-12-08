@@ -33,12 +33,17 @@ async def lifespan(_: FastAPI):
     db.get_pool().close()
 
 
-app = FastAPI(title="BankMate API", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="BankMate API", version="0.4.0", lifespan=lifespan)
 
 
 class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
     session_id: UUID | None = None  # нет — создаётся новая сессия
+
+
+class ResumeRequest(BaseModel):
+    session_id: UUID
+    approved: bool
 
 
 class Source(BaseModel):
@@ -57,6 +62,8 @@ class ChatResponse(BaseModel):
     answer: str
     sources: list[Source]
     sql: dict | None = None  # GenBI: {sql, columns, rows, row_count, truncated, chart}
+    tools: list[dict] = []  # вызовы инструментов банковских систем (MCP)
+    pending: dict | None = None  # действие ждёт подтверждения: POST /chat/resume
 
 
 MEMORY_SQL_ROWS = 50  # в истории храним усечённый результат — для перерисовки после перезагрузки
@@ -83,6 +90,7 @@ def _save_turn(
     route: str,
     sources: list[Source],
     sql_result: dict | None = None,
+    tools: list[dict] | None = None,
 ) -> None:
     assistant = {
         "role": "assistant",
@@ -92,6 +100,10 @@ def _save_turn(
     }
     if sql_result:
         assistant["sql"] = {**sql_result, "rows": sql_result["rows"][:MEMORY_SQL_ROWS]}
+    if tools:  # без полных результатов: в истории нужны только сами вызовы и их статус
+        assistant["tools"] = [
+            {k: c.get(k) for k in ("name", "args", "status", "error")} for c in tools
+        ]
     get_memory().append(sid, {"role": "user", "content": question}, assistant)
 
 
@@ -174,6 +186,13 @@ def get_session_messages(session_id: UUID) -> list[dict]:
     return get_memory().load(str(session_id))
 
 
+@app.get("/sessions/{session_id}/pending")
+def get_session_pending(session_id: UUID) -> dict | None:
+    """Действие, ожидающее подтверждения (чтобы показать карточку после перезагрузки)."""
+    pending = get_memory().get_pending(str(session_id))
+    return pending and {k: v for k, v in pending.items() if k != "thread_id"}
+
+
 @app.delete("/sessions/{session_id}", status_code=204)
 def clear_session(session_id: UUID) -> None:
     get_memory().clear(str(session_id))
@@ -186,56 +205,99 @@ def clear_session(session_id: UUID) -> None:
 def chat(req: ChatRequest) -> ChatResponse:
     sid = str(req.session_id or uuid4())
     history = get_memory().load(sid)
-    state = agent.run(agent.get_graph(), req.question, history)
-    sources = _sources(state.get("hits", []))
-    sql_result = state.get("sql_result")
-    _save_turn(sid, req.question, state["answer"], state["route"], sources, sql_result)
+    route, query = "rag", req.question
+    done: dict = {}
+    for ev in agent.run_stream(agent.get_graph(), req.question, history):
+        if ev.type == "route":
+            route, query = ev.data["route"], ev.data["query"]
+        elif ev.type == "done":
+            done = ev.data
+    sources = _sources(done.get("hits", []))
+    pending = _store_pending(sid, req.question, route, done.get("pending"))
+    if not pending:
+        _save_turn(sid, req.question, done["answer"], route, sources, done["sql_result"],
+                   done["tools"])  # fmt: skip
     return ChatResponse(
         session_id=sid,
-        route=state["route"],
-        query=state["query"],
-        answer=state["answer"],
+        route=route,
+        query=query,
+        answer=done.get("answer", ""),
         sources=sources,
-        sql=sql_result,
+        sql=done.get("sql_result"),
+        tools=done.get("tools", []),
+        pending=pending,
     )
+
+
+def _store_pending(sid: str, question: str, route: str, pending: dict | None) -> dict | None:
+    """Граф остановился на подтверждении: запоминаем thread_id в Redis (клиенту его не отдаём —
+    продолжить можно только своё ожидающее действие и только один раз)."""
+    if not pending:
+        return None
+    get_memory().set_pending(sid, {**pending, "question": question, "route": route})
+    return {k: v for k, v in pending.items() if k != "thread_id"}
 
 
 def _sse(event: str, data) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
+def _stream_events(sid: str, question: str, events: Iterator[agent.AgentEvent], route: str):
+    """AgentEvent → SSE; по done сохраняет ход в историю или ожидающее действие."""
+    try:
+        for ev in events:
+            if ev.type == "route":
+                route = ev.data["route"]
+                yield _sse("route", ev.data)
+            elif ev.type == "sources":
+                yield _sse("sources", [s.model_dump() for s in _sources(ev.data)])
+            elif ev.type in ("sql_query", "sql_error", "sql", "tool", "token"):
+                yield _sse(ev.type, ev.data)
+            elif ev.type == "reset":  # перегенерация из-за смены языка — клиент стирает текст
+                yield _sse("reset", None)
+            elif ev.type == "done":
+                d = ev.data
+                pending = _store_pending(sid, question, route, d["pending"])
+                if pending:
+                    yield _sse("approval", pending)
+                else:
+                    _save_turn(sid, question, d["answer"], route, _sources(d["hits"]),
+                               d["sql_result"], d["tools"])  # fmt: skip
+    except Exception as e:  # ошибка посреди стрима — отдаём клиенту, а не рвём соединение
+        log.exception("agent stream failed")
+        yield _sse("error", str(e))
+    yield _sse("done", None)
+
+
 @app.post("/chat/stream")
 def chat_stream(req: ChatRequest) -> StreamingResponse:
-    """SSE: session → route → [sources | sql_query → (sql_error → sql_query)… → sql]
-    → token… [reset → token…] → done (или error)."""
+    """SSE: session → route → [sources | sql_query → (sql_error → sql_query)… → sql | tool…]
+    → [approval (ждём POST /chat/resume/stream) | token… [reset → token…]] → done (или error)."""
     sid = str(req.session_id or uuid4())
     history = get_memory().load(sid)
+    if get_memory().pop_pending(sid):  # новый вопрос вместо ответа на карточку = отказ
+        log.info("pending action in session %s dropped by a new question", sid)
 
     def events() -> Iterator[str]:
         yield _sse("session", {"session_id": sid})
-        route = "rag"
-        try:
-            for ev in agent.run_stream(agent.get_graph(), req.question, history):
-                if ev.type == "route":
-                    route = ev.data["route"]
-                    yield _sse("route", ev.data)
-                elif ev.type == "sources":
-                    yield _sse("sources", [s.model_dump() for s in _sources(ev.data)])
-                elif ev.type in ("sql_query", "sql_error", "sql"):
-                    yield _sse(ev.type, ev.data)
-                elif ev.type == "token":
-                    yield _sse("token", ev.data)
-                elif ev.type == "reset":  # перегенерация из-за смены языка — клиент стирает текст
-                    yield _sse("reset", None)
-                elif ev.type == "done":
-                    sources = _sources(ev.data["hits"])
-                    _save_turn(
-                        sid, req.question, ev.data["answer"], route, sources, ev.data["sql_result"]
-                    )
-        except Exception as e:  # ошибка посреди стрима — отдаём клиенту, а не рвём соединение
-            log.exception("agent stream failed")
-            yield _sse("error", str(e))
-        yield _sse("done", None)
+        stream = agent.run_stream(agent.get_graph(), req.question, history)
+        yield from _stream_events(sid, req.question, stream, "rag")
+
+    return StreamingResponse(events(), media_type="text/event-stream")
+
+
+@app.post("/chat/resume/stream")
+def chat_resume_stream(req: ResumeRequest) -> StreamingResponse:
+    """Решение сотрудника по действию → граф продолжается с места остановки (SSE как у /chat/stream)."""
+    sid = str(req.session_id)
+    pending = get_memory().pop_pending(sid)
+    if not pending:
+        raise HTTPException(404, "Нет действия, ожидающего подтверждения")
+
+    def events() -> Iterator[str]:
+        yield _sse("session", {"session_id": sid})
+        stream = agent.resume_stream(agent.get_graph(), pending["thread_id"], req.approved)
+        yield from _stream_events(sid, pending["question"], stream, pending["route"])
 
     return StreamingResponse(events(), media_type="text/event-stream")
 

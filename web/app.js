@@ -89,6 +89,7 @@ const emptyHTML = $("messages").innerHTML;
 const ROUTES = {
   rag: { label: "По документам", status: "Ищу в документах…" },
   sql: { label: "Аналитика", status: "Составляю запрос к данным…" },
+  tools: { label: "Банковские системы", status: "Обращаюсь к банковским системам…" },
   chat: { label: "Диалог", status: "Думаю…" },
   unsupported: { label: "Язык не поддерживается", status: "…" },
 };
@@ -165,9 +166,19 @@ async function loadSession() {
     const el = addMessage(m.role, m.content);
     if (m.role === "assistant") {
       if (m.route) setRoute(el, m.route);
+      renderToolCalls(el, m.tools);
       renderSources(el, m.sources);
       renderSqlResult(el, m.sql);
     }
+  }
+  // Действие, которое ждёт подтверждения (страницу перезагрузили до решения)
+  const pending = await (await fetch(`/sessions/${sessionId}/pending`)).json();
+  if (pending) {
+    addMessage("user", pending.question);
+    const el = addMessage("assistant");
+    setRoute(el, pending.route);
+    el.querySelector(".body").textContent = "Жду подтверждения действия.";
+    renderApproval(el, pending, (approved) => resume(approved));
   }
 }
 
@@ -182,19 +193,39 @@ async function newChat() {
 async function ask(question) {
   stickToBottom = true; // новый вопрос — всегда возвращаемся к низу ленты
   addMessage("user", question);
+  await streamAnswer("/chat/stream", { question, session_id: sessionId }, "Анализирую вопрос…");
+}
+
+// Решение по карточке подтверждения: граф продолжается на сервере, ответ — новым сообщением
+async function resume(approved) {
+  stickToBottom = true;
+  $("send").disabled = true;
+  try {
+    await streamAnswer(
+      "/chat/resume/stream",
+      { session_id: sessionId, approved },
+      approved ? "Выполняю действие…" : "Действие отменено, формулирую ответ…",
+    );
+  } finally {
+    $("send").disabled = false;
+  }
+}
+
+async function streamAnswer(url, payload, initialStatus) {
   const el = addMessage("assistant");
   const body = el.querySelector(".body");
   body.classList.add("status");
-  body.textContent = "Анализирую вопрос…";
+  body.textContent = initialStatus;
   let answer = "", sources = [], sqlResult = null;
 
-  const res = await fetch("/chat/stream", {
+  const res = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ question, session_id: sessionId }),
+    body: JSON.stringify(payload),
   });
   if (!res.ok) {
     el.classList.add("error");
+    body.classList.remove("status");
     body.textContent = `Ошибка ${res.status}: ${await res.text()}`;
     return;
   }
@@ -226,6 +257,13 @@ async function ask(question) {
       } else if (event === "sql") {
         sqlResult = data;
         body.textContent = `Получено строк: ${data.row_count}. Формулирую вывод…`;
+      } else if (event === "tool") {
+        renderToolCalls(el, [data]);
+        body.textContent = "Формулирую ответ…";
+      } else if (event === "approval") {
+        body.classList.remove("status");
+        body.textContent = "Для этого нужно ваше подтверждение:";
+        renderApproval(el, data, (approved) => resume(approved));
       } else if (event === "sources") {
         sources = data;
         body.textContent = `Найдено фрагментов: ${data.length}. Формирую ответ…`;
