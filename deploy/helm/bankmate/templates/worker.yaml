@@ -1,0 +1,34 @@
+{{- $c := dict "root" . "component" "ingestion-worker" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-ingestion-worker
+  labels: {{- include "bankmate.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ingestion-worker
+spec:
+  replicas: {{ .Values.worker.replicas }}
+  selector:
+    matchLabels: {{- include "bankmate.selector" $c | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "bankmate.labels" . | nindent 8 }}
+        app.kubernetes.io/component: {{ $c.component }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      {{- include "bankmate.podSecurity" . | nindent 6 }}
+      {{- include "bankmate.waitFor" (dict "root" . "deps" (list (printf "%s:5432" (include "bankmate.pgHost" .)) (urlParse (.Values.redis.url | default (printf "redis://%s-redis:6379/0" .Release.Name))).host (first (splitList "," (.Values.kafka.bootstrap | default (printf "%s-redpanda:9092" .Release.Name)))))) | nindent 6 }}
+      # Большой PDF индексируется минуты; незакоммиченное сообщение после остановки
+      # просто перечитает другой воркер (at-least-once + идемпотентная обработка)
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: worker
+          {{- include "bankmate.image" . | nindent 10 }}
+          {{- include "bankmate.containerSecurity" . | nindent 10 }}
+          command: ["python", "-m", "bankmate.ingestion.worker"]
+          envFrom: [{ configMapRef: { name: {{ .Release.Name }}-config } }]
+          env:
+            {{- include "bankmate.dbEnv" . | nindent 12 }}
+          resources: {{- toYaml .Values.worker.resources | nindent 12 }}
+          {{- include "bankmate.tmpMount" . | nindent 10 }}
+      {{- include "bankmate.tmpVolume" . | nindent 6 }}

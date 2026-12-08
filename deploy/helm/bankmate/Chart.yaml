@@ -1,0 +1,6 @@
+apiVersion: v2
+name: bankmate
+description: BankMate — внутренний AI Copilot банка (шлюз, LangGraph-агент, MCP-сервер, обработчик загрузок)
+type: application
+version: 0.6.0
+appVersion: "0.6.0"

@@ -1,0 +1,24 @@
+# helm test bankmate: проверка /health шлюза изнутри кластера
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ .Release.Name }}-test-health
+  labels: {{- include "bankmate.labels" . | nindent 4 }}
+    app.kubernetes.io/component: test
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  {{- include "bankmate.podSecurity" . | nindent 2 }}
+  containers:
+    - name: health
+      {{- include "bankmate.image" . | nindent 6 }}
+      {{- include "bankmate.containerSecurity" . | nindent 6 }}
+      command: ["python", "-c"]
+      args:
+        - |
+          import json, urllib.request
+          h = json.load(urllib.request.urlopen("http://{{ .Release.Name }}-api:8000/health", timeout=10))
+          assert h["status"] == "ok" and h["agent"] == "grpc" and h["ingestion"] == "kafka", h
+          print("ok", h)

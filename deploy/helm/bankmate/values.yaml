@@ -1,0 +1,80 @@
+# Образ приложения (одна сборка для всех сервисов, стадия runtime из Dockerfile)
+image:
+  repository: bankmate
+  tag: runtime
+  pullPolicy: IfNotPresent
+
+# Секреты: в продакшене — готовый Secret (External Secrets / Vault / Sealed Secrets).
+# Ключи: POSTGRES_PASSWORD GENBI_READER_PASSWORD MCP_CORE_PASSWORD JWT_SECRET
+#        MCP_BANK_TOKEN DEMO_PASSWORD LLM_API_KEY
+existingSecret: ""
+# Только для разработки: если existingSecret пуст, Secret создаётся из этих значений
+secrets: {}
+
+llm:
+  provider: ollama
+  baseUrl: http://host.docker.internal:11434/v1  # Ollama на хосте (kind на Docker Desktop)
+  model: qwen2.5:7b
+  modelKk: gemma3:12b
+  embedModel: bge-m3
+  embedDim: 1024
+  piiMasking: auto # auto — маскировать PII только для внешних провайдеров (openai, azure)
+
+# Адреса внешних сервисов; пусто — сервисы из этого чарта (infra.enabled)
+postgres:
+  host: ""
+  database: bankmate
+  user: bankmate
+redis:
+  url: ""
+kafka:
+  bootstrap: ""
+tracing:
+  otlpEndpoint: "" # пусто + infra.enabled — Jaeger из чарта; "-" — трассировка выключена
+
+api:
+  replicas: 2
+  service:
+    type: ClusterIP
+    nodePort: null
+  resources:
+    requests: { cpu: 100m, memory: 384Mi }
+    limits: { memory: 1Gi }
+  autoscaling: { enabled: false, minReplicas: 2, maxReplicas: 6, cpu: 70 }
+
+agent:
+  replicas: 2
+  resources:
+    requests: { cpu: 200m, memory: 512Mi }
+    limits: { memory: 1536Mi }
+  autoscaling: { enabled: false, minReplicas: 2, maxReplicas: 6, cpu: 70 }
+
+mcpBank:
+  replicas: 1
+  resources:
+    requests: { cpu: 50m, memory: 192Mi }
+    limits: { memory: 512Mi }
+
+worker:
+  replicas: 1 # до числа партиций топиков (3)
+  resources:
+    requests: { cpu: 100m, memory: 512Mi }
+    limits: { memory: 1536Mi }
+
+networkPolicy:
+  enabled: true
+
+# Инфраструктура для локального кластера (kind/minikube). В продакшене — управляемые
+# PostgreSQL / Redis / Kafka, а здесь infra.enabled=false и адреса выше.
+infra:
+  enabled: true
+  postgres:
+    image: pgvector/pgvector:pg16
+    storage: 5Gi
+  redis:
+    image: redis:7-alpine
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:v26.3.1
+    storage: 5Gi
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0

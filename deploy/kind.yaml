@@ -1,0 +1,8 @@
+# Локальный Kubernetes: один узел, веб-чат на http://localhost:8080 (NodePort 30080)
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: bankmate
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - { containerPort: 30080, hostPort: 8080, listenAddress: "127.0.0.1" }

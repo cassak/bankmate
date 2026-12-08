@@ -1,0 +1,61 @@
+{{- $c := dict "root" . "component" "api" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-api
+  labels: {{- include "bankmate.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  {{- if not .Values.api.autoscaling.enabled }}
+  replicas: {{ .Values.api.replicas }}
+  {{- end }}
+  selector:
+    matchLabels: {{- include "bankmate.selector" $c | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "bankmate.labels" . | nindent 8 }}
+        app.kubernetes.io/component: {{ $c.component }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      {{- include "bankmate.podSecurity" . | nindent 6 }}
+      {{- include "bankmate.waitFor" (dict "root" . "deps" (list (printf "%s:5432" (include "bankmate.pgHost" .)) (urlParse (.Values.redis.url | default (printf "redis://%s-redis:6379/0" .Release.Name))).host (first (splitList "," (.Values.kafka.bootstrap | default (printf "%s-redpanda:9092" .Release.Name)))) (printf "%s-agent:50051" .Release.Name))) | nindent 6 }}
+      containers:
+        - name: api
+          {{- include "bankmate.image" . | nindent 10 }}
+          {{- include "bankmate.containerSecurity" . | nindent 10 }}
+          command: ["uvicorn", "bankmate.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+          ports: [{ name: http, containerPort: 8000 }]
+          envFrom: [{ configMapRef: { name: {{ .Release.Name }}-config } }]
+          env:
+            {{- include "bankmate.dbEnv" . | nindent 12 }}
+            {{- include "bankmate.secretEnv" (dict "root" . "key" "JWT_SECRET") | nindent 12 }}
+            {{- include "bankmate.secretEnv" (dict "root" . "key" "DEMO_PASSWORD" "optional" true) | nindent 12 }}
+          # Готовность — БД и Redis отвечают; живость — процесс принимает соединения
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            tcpSocket: { port: http }
+            initialDelaySeconds: 20
+            periodSeconds: 20
+          resources: {{- toYaml .Values.api.resources | nindent 12 }}
+          {{- include "bankmate.tmpMount" . | nindent 10 }}
+      {{- include "bankmate.tmpVolume" . | nindent 6 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-api
+  labels: {{- include "bankmate.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.api.service.type }}
+  selector: {{- include "bankmate.selector" $c | nindent 4 }}
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+      {{- if and (eq .Values.api.service.type "NodePort") .Values.api.service.nodePort }}
+      nodePort: {{ .Values.api.service.nodePort }}
+      {{- end }}

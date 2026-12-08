@@ -1,0 +1,22 @@
+{{- $rel := .Release.Name }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $rel }}-config
+  labels: {{- include "bankmate.labels" . | nindent 4 }}
+data:
+  LLM_PROVIDER: {{ .Values.llm.provider | quote }}
+  LLM_BASE_URL: {{ .Values.llm.baseUrl | quote }}
+  LLM_MODEL: {{ .Values.llm.model | quote }}
+  LLM_MODEL_KK: {{ .Values.llm.modelKk | quote }}
+  EMBED_MODEL: {{ .Values.llm.embedModel | quote }}
+  EMBED_DIM: {{ .Values.llm.embedDim | quote }}
+  PII_MASKING: {{ .Values.llm.piiMasking | quote }}
+  REDIS_URL: {{ .Values.redis.url | default (printf "redis://%s-redis:6379/0" $rel) | quote }}
+  KAFKA_BOOTSTRAP: {{ .Values.kafka.bootstrap | default (printf "%s-redpanda:9092" $rel) | quote }}
+  AGENT_GRPC_URL: "{{ $rel }}-agent:50051"
+  MCP_BANK_URL: "http://{{ $rel }}-mcp-bank:8100/mcp"
+  MCP_ALLOWED_HOSTS: "{{ $rel }}-mcp-bank:*,localhost:*,127.0.0.1:*"
+  {{- $otlp := .Values.tracing.otlpEndpoint | default (ternary (printf "http://%s-jaeger:4317" $rel) "" .Values.infra.enabled) }}
+  OTEL_EXPORTER_OTLP_ENDPOINT: {{ ternary "" $otlp (eq $otlp "-") | quote }}
+  BANKMATE_ENV: kubernetes

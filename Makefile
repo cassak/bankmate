@@ -1,4 +1,4 @@
-.PHONY: env up up-docker-llm down reset data ingest load-bank eval-genbi eval-tools replay-dlq test lint logs
+.PHONY: kind-up kind-secrets kind-deploy kind-down env up up-docker-llm down reset data ingest load-bank eval-genbi eval-tools replay-dlq test lint logs
 
 env:
 	@test -f .env || cp .env.example .env
@@ -45,3 +45,35 @@ lint: env
 
 logs:
 	docker compose logs -f api
+
+# ---------- Kubernetes (kind + Helm) ----------
+KIND ?= $(HOME)/.local/bin/kind
+HELM ?= $(HOME)/.local/bin/helm
+K8S_NS ?= bankmate
+
+kind-up:           ## Создать кластер kind
+	@$(KIND) get clusters | grep -qx bankmate || $(KIND) create cluster --config deploy/kind.yaml
+
+# Секреты — из .env прямо в Secret, значения не выводятся. Пароли БД генерируются один раз.
+kind-secrets: env kind-up
+	@kubectl create namespace $(K8S_NS) --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+	@kubectl -n $(K8S_NS) get secret bankmate-secrets >/dev/null 2>&1 || ( set -a; . ./.env; set +a; \
+	  kubectl -n $(K8S_NS) create secret generic bankmate-secrets \
+	    --from-literal=POSTGRES_PASSWORD=$$(openssl rand -hex 16) \
+	    --from-literal=GENBI_READER_PASSWORD=$$(openssl rand -hex 16) \
+	    --from-literal=MCP_CORE_PASSWORD=$$(openssl rand -hex 16) \
+	    --from-literal=JWT_SECRET="$$JWT_SECRET" --from-literal=MCP_BANK_TOKEN="$$MCP_BANK_TOKEN" \
+	    --from-literal=DEMO_PASSWORD="$$DEMO_PASSWORD" --from-literal=LLM_API_KEY="$${LLM_API_KEY:-ollama}" \
+	  >/dev/null && echo "secret bankmate-secrets created" )
+
+kind-deploy: kind-secrets  ## Собрать образ, загрузить в kind и установить чарт
+	docker build --target runtime -t bankmate:runtime .
+	@# Образы postgres/redis/redpanda/jaeger узел скачивает из реестра сам: kind load не
+	@# умеет многоплатформенные образы из containerd-хранилища Docker Desktop
+	$(KIND) load docker-image --name bankmate bankmate:runtime
+	$(HELM) upgrade --install bankmate deploy/helm/bankmate -n $(K8S_NS) \
+	  -f deploy/helm/bankmate/values-kind.yaml --wait --timeout 10m
+	$(HELM) test bankmate -n $(K8S_NS) --logs
+
+kind-down:         ## Удалить кластер kind
+	$(KIND) delete cluster --name bankmate

@@ -1,0 +1,54 @@
+{{- $c := dict "root" . "component" "agent" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-agent
+  labels: {{- include "bankmate.labels" . | nindent 4 }}
+    app.kubernetes.io/component: agent
+spec:
+  {{- if not .Values.agent.autoscaling.enabled }}
+  replicas: {{ .Values.agent.replicas }}
+  {{- end }}
+  selector:
+    matchLabels: {{- include "bankmate.selector" $c | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "bankmate.labels" . | nindent 8 }}
+        app.kubernetes.io/component: {{ $c.component }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      {{- include "bankmate.podSecurity" . | nindent 6 }}
+      {{- include "bankmate.waitFor" (dict "root" . "deps" (list (printf "%s:5432" (include "bankmate.pgHost" .)))) | nindent 6 }}
+      # Ответ модели может идти минуту: даём дострить активные потоки (server.stop(grace=30))
+      terminationGracePeriodSeconds: 45
+      containers:
+        - name: agent
+          {{- include "bankmate.image" . | nindent 10 }}
+          {{- include "bankmate.containerSecurity" . | nindent 10 }}
+          command: ["python", "-m", "bankmate.agent_service.server"]
+          ports: [{ name: grpc, containerPort: 50051 }]
+          envFrom: [{ configMapRef: { name: {{ .Release.Name }}-config } }]
+          env:
+            {{- include "bankmate.dbEnv" . | nindent 12 }}
+            {{- include "bankmate.secretEnv" (dict "root" . "key" "MCP_BANK_TOKEN") | nindent 12 }}
+          # Стандартный gRPC health-check (grpc.health.v1) — встроенная проба Kubernetes
+          readinessProbe:
+            grpc: { port: 50051 }
+            periodSeconds: 10
+          livenessProbe:
+            grpc: { port: 50051 }
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          resources: {{- toYaml .Values.agent.resources | nindent 12 }}
+          {{- include "bankmate.tmpMount" . | nindent 10 }}
+      {{- include "bankmate.tmpVolume" . | nindent 6 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-agent
+  labels: {{- include "bankmate.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "bankmate.selector" $c | nindent 4 }}
+  ports: [{ name: grpc, port: 50051, targetPort: grpc, appProtocol: grpc }]

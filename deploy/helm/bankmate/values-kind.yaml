@@ -1,0 +1,11 @@
+# Локальный кластер kind: образ загружается `kind load`, API доступен на localhost:8080
+image:
+  pullPolicy: Never
+api:
+  replicas: 1
+  service:
+    type: NodePort
+    nodePort: 30080
+agent:
+  replicas: 1
+existingSecret: bankmate-secrets # создаёт `make kind-secrets` из .env

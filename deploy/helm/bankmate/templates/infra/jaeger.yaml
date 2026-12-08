@@ -1,0 +1,38 @@
+{{- if .Values.infra.enabled }}
+{{- $c := dict "root" . "component" "jaeger" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-jaeger
+  labels: {{- include "bankmate.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {{- include "bankmate.selector" $c | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "bankmate.labels" . | nindent 8 }}
+        app.kubernetes.io/component: {{ $c.component }}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: jaeger
+          image: {{ .Values.infra.jaeger.image }}
+          ports:
+            - { name: otlp-grpc, containerPort: 4317 }
+            - { name: ui, containerPort: 16686 }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 512Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-jaeger
+  labels: {{- include "bankmate.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "bankmate.selector" $c | nindent 4 }}
+  ports:
+    - { name: otlp-grpc, port: 4317, targetPort: otlp-grpc, appProtocol: grpc }
+    - { name: ui, port: 16686, targetPort: ui }
+{{- end }}

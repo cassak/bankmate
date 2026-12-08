@@ -1,0 +1,55 @@
+{{- if .Values.infra.enabled }}
+{{- $c := dict "root" . "component" "redpanda" }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}-redpanda
+  labels: {{- include "bankmate.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ .Release.Name }}-redpanda
+  replicas: 1
+  selector:
+    matchLabels: {{- include "bankmate.selector" $c | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "bankmate.labels" . | nindent 8 }}
+        app.kubernetes.io/component: {{ $c.component }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: { fsGroup: 101 }
+      containers:
+        - name: redpanda
+          image: {{ .Values.infra.redpanda.image }}
+          args:
+            - redpanda
+            - start
+            - --mode=dev-container
+            - --smp=1
+            - --memory=512M
+            - --overprovisioned
+            - --kafka-addr=0.0.0.0:9092
+            - --advertise-kafka-addr={{ .Release.Name }}-redpanda:9092
+          ports: [{ name: kafka, containerPort: 9092 }]
+          readinessProbe:
+            exec: { command: ["sh", "-c", "rpk cluster health | grep -E 'Healthy:.+true'"] }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests: { cpu: 100m, memory: 640Mi }
+            limits: { memory: 1Gi }
+          volumeMounts: [{ name: data, mountPath: /var/lib/redpanda/data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: {{ .Values.infra.redpanda.storage }} } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-redpanda
+  labels: {{- include "bankmate.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "bankmate.selector" $c | nindent 4 }}
+  ports: [{ name: kafka, port: 9092, targetPort: kafka }]
+{{- end }}

@@ -1,0 +1,11 @@
+BankMate {{ .Chart.AppVersion }} установлен в {{ .Release.Namespace }}.
+
+{{- if eq .Values.api.service.type "NodePort" }}
+Веб-чат:  http://localhost:8080   (kind: порт узла {{ .Values.api.service.nodePort }})
+{{- else }}
+Веб-чат:  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ .Release.Name }}-api 8000:8000
+{{- end }}
+{{- if .Values.infra.enabled }}
+Трассы:   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ .Release.Name }}-jaeger 16686:16686
+{{- end }}
+Проверка: helm test {{ .Release.Name }} -n {{ .Release.Namespace }}

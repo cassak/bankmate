@@ -1,0 +1,53 @@
+{{- $c := dict "root" . "component" "mcp-bank" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-mcp-bank
+  labels: {{- include "bankmate.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mcp-bank
+spec:
+  replicas: {{ .Values.mcpBank.replicas }}
+  selector:
+    matchLabels: {{- include "bankmate.selector" $c | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "bankmate.labels" . | nindent 8 }}
+        app.kubernetes.io/component: {{ $c.component }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      {{- include "bankmate.podSecurity" . | nindent 6 }}
+      {{- include "bankmate.waitFor" (dict "root" . "deps" (list (printf "%s:5432" (include "bankmate.pgHost" .)))) | nindent 6 }}
+      containers:
+        - name: mcp-bank
+          {{- include "bankmate.image" . | nindent 10 }}
+          {{- include "bankmate.containerSecurity" . | nindent 10 }}
+          command: ["python", "-m", "bankmate.mcp_bank.server"]
+          ports: [{ name: http, containerPort: 8100 }]
+          envFrom: [{ configMapRef: { name: {{ .Release.Name }}-config } }]
+          env:
+            {{- include "bankmate.secretEnv" (dict "root" . "key" "MCP_CORE_PASSWORD") | nindent 12 }}
+            # Своя роль БД с минимальными правами (не владелец схемы)
+            - name: DATABASE_URL
+              value: "postgresql://bankmate_core:$(MCP_CORE_PASSWORD)@{{ include "bankmate.pgHost" . }}:5432/{{ .Values.postgres.database }}"
+            {{- include "bankmate.secretEnv" (dict "root" . "key" "MCP_BANK_TOKEN") | nindent 12 }}
+            - { name: MCP_PORT, value: "8100" }
+          readinessProbe:
+            tcpSocket: { port: http }
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket: { port: http }
+            initialDelaySeconds: 20
+            periodSeconds: 20
+          resources: {{- toYaml .Values.mcpBank.resources | nindent 12 }}
+          {{- include "bankmate.tmpMount" . | nindent 10 }}
+      {{- include "bankmate.tmpVolume" . | nindent 6 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-mcp-bank
+  labels: {{- include "bankmate.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "bankmate.selector" $c | nindent 4 }}
+  ports: [{ name: http, port: 8100, targetPort: http }]

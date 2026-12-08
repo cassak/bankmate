@@ -1,0 +1,46 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $rel := .Release.Name }}
+# Нулевое доверие внутри кластера: по умолчанию входящие запросы к подам запрещены,
+# каждый сервис открыт только тем, кому он нужен:
+#   api ← все (точка входа) · agent ← api · mcp-bank ← agent (+ api для health)
+#   postgres ← api, agent, mcp-bank, worker · redis, kafka ← api, worker
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $rel }}-default-deny
+  labels: {{- include "bankmate.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/instance: {{ $rel }} }
+  policyTypes: [Ingress]
+{{- $rules := list
+  (dict "to" "api" "port" 8000 "from" (list))
+  (dict "to" "agent" "port" 50051 "from" (list "api"))
+  (dict "to" "mcp-bank" "port" 8100 "from" (list "agent"))
+  (dict "to" "postgres" "port" 5432 "from" (list "api" "agent" "mcp-bank" "ingestion-worker"))
+  (dict "to" "redis" "port" 6379 "from" (list "api" "ingestion-worker"))
+  (dict "to" "redpanda" "port" 9092 "from" (list "api" "ingestion-worker"))
+  (dict "to" "jaeger" "port" 4317 "from" (list "api" "agent" "mcp-bank" "ingestion-worker"))
+}}
+{{- range $rules }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $rel }}-{{ .to }}-ingress
+  labels: {{- include "bankmate.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "bankmate.selector" (dict "root" $ "component" .to) | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - ports: [{ port: {{ .port }}, protocol: TCP }]
+      {{- if .from }}
+      from:
+        {{- range .from }}
+        - podSelector:
+            matchLabels: {{- include "bankmate.selector" (dict "root" $ "component" .) | nindent 14 }}
+        {{- end }}
+      {{- end }}
+{{- end }}
+{{- end }}
