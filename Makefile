@@ -80,11 +80,15 @@ kind-secrets: env kind-up
 
 kind-deploy: kind-secrets  ## Собрать образ, загрузить в kind и установить чарт
 	docker build --target runtime -t bankmate:runtime .
+	@# Тег — по содержимому образа: новый код меняет тег, и Kubernetes перезапускает поды
+	@# (с постоянным тегом спецификация не меняется и поды остаются на старом коде)
 	@# Образы postgres/redis/redpanda/jaeger узел скачивает из реестра сам: kind load не
 	@# умеет многоплатформенные образы из containerd-хранилища Docker Desktop
-	$(KIND) load docker-image --name bankmate bankmate:runtime
-	$(HELM) upgrade --install bankmate deploy/helm/bankmate -n $(K8S_NS) \
-	  -f deploy/helm/bankmate/values-kind.yaml --wait --timeout 10m
+	@TAG=$$(docker image inspect -f '{{.Id}}' bankmate:runtime | cut -d: -f2 | cut -c1-12) && \
+	  docker tag bankmate:runtime bankmate:$$TAG && \
+	  $(KIND) load docker-image --name bankmate bankmate:$$TAG && \
+	  $(HELM) upgrade --install bankmate deploy/helm/bankmate -n $(K8S_NS) \
+	    -f deploy/helm/bankmate/values-kind.yaml --set image.tag=$$TAG --wait --timeout 10m
 	$(HELM) test bankmate -n $(K8S_NS) --logs
 
 kind-down:         ## Удалить кластер kind

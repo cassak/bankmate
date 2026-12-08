@@ -90,7 +90,7 @@ function renderApproval(el, pending, onDecision) {
     approve.disabled = true;
     const note = document.createElement("div");
     note.className = "approval-note";
-    note.textContent = `Подтвердить может ${pending.required_role_name} или выше. Вы можете отклонить.`;
+    note.textContent = `Подтвердить может ${pending.required_role_name}. Вы можете отклонить.`;
     card.querySelector(".approval-buttons").before(note);
   }
   const decide = (approved) => {

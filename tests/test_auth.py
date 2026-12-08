@@ -170,3 +170,24 @@ def test_favicon_is_public(client):
     assert r.status_code == 200 and r.headers["content-type"] == "image/png"
     r = client.get("/static/favicon.svg")
     assert r.status_code == 200 and r.headers["content-type"].startswith("image/svg+xml")
+
+
+def test_logout_revokes_only_this_token(client):
+    other_device = auth("operator")
+    token = auth("operator")
+    assert client.get("/auth/me", headers=token).status_code == 200
+    assert client.post("/auth/logout", headers=token).status_code == 204
+    r = client.get("/auth/me", headers=token)
+    assert r.status_code == 401 and "вышли" in r.json()["detail"]
+    assert client.get("/auth/me", headers=other_device).status_code == 200
+    assert ("operator", "logout") in client.audit
+
+
+def test_role_requirement_wording(client):
+    sid = _pending_session(client, "operator")
+    r = client.post("/chat/resume/stream", json={"session_id": sid, "approved": True},
+                    headers=auth("operator"))  # fmt: skip
+    assert r.json()["detail"] == "Подтвердить может только супервайзер"
+    files = {"file": ("a.md", b"# x", "text/markdown")}
+    r = client.post("/documents", files=files, headers=auth("analyst"))
+    assert r.json()["detail"] == "Нужна роль: операционист или выше"

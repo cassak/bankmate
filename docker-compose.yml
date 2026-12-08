@@ -97,6 +97,7 @@ services:
       - path: .env
         required: false
     environment:
+      PII_MASKING: ${PII_MASKING:-auto}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT-http://jaeger:4317}
       DATABASE_URL: postgresql://bankmate:bankmate@postgres:5432/bankmate
       REDIS_URL: redis://redis:6379/0
@@ -149,6 +150,7 @@ services:
       - path: .env
         required: false
     environment:
+      PII_MASKING: ${PII_MASKING:-auto}
       TLS_CA_FILE: /certs/ca.crt
       TLS_CERT_FILE: /certs/tls.crt
       TLS_KEY_FILE: /certs/tls.key

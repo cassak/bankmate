@@ -77,13 +77,22 @@ class PiiGuardedModel:
             yield AIMessageChunk(content=tail)
 
 
-def masking_enabled() -> bool:
+EXTERNAL_PROVIDERS = ("openai", "azure")
+
+
+def masking_enabled(provider: str | None = None) -> bool:
     """auto: маскируем для внешних провайдеров; локальная модель (Ollama, свой vLLM) —
     данные и так не покидают периметр банка."""
     s = get_settings()
     if s.pii_masking == "auto":
-        return s.llm_provider in ("openai", "azure")
+        return (provider or s.llm_provider) in EXTERNAL_PROVIDERS
     return s.pii_masking == "on"
+
+
+def embed_masking_enabled() -> bool:
+    """Эмбеддинги могут идти к другому провайдеру, чем чат (EMBED_PROVIDER)."""
+    s = get_settings()
+    return masking_enabled(s.embed_provider or s.llm_provider)
 
 
 @lru_cache

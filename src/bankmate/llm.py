@@ -89,7 +89,14 @@ def get_answer_models() -> dict[str, BaseChatModel]:
 
 
 def embed(texts: list[str]) -> list[list[float]]:
+    from bankmate.guardrails.guard import embed_masking_enabled
+    from bankmate.guardrails.pii import redact
+
     s = get_settings()
+    if embed_masking_enabled():
+        # Внешнему провайдеру эмбеддингов — текст без PII (запросы и фрагменты документов).
+        # Необратимо: вектор нужен только для поиска, исходный текст хранится в БД как есть
+        texts = [redact(t) for t in texts]
     out: list[list[float]] = []
     for i in range(0, len(texts), s.embed_batch_size):
         batch = texts[i : i + s.embed_batch_size]

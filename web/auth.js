@@ -60,7 +60,15 @@ document.getElementById("login").onsubmit = async (e) => {
   enter();
 };
 
-document.getElementById("logout").onclick = () => logout();
+// Выход: сервер отзывает токен (даже скопированный токен перестаёт работать)
+document.getElementById("logout").onclick = async () => {
+  try {
+    await api("/auth/logout", { method: "POST" });
+  } catch {
+    // сервер недоступен или токен уже истёк — всё равно выходим локально
+  }
+  logout();
+};
 
 function enter() {
   document.body.classList.remove("logged-out");

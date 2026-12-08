@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import secrets
 import time
+import uuid
 from dataclasses import dataclass
 from typing import Literal
 
@@ -61,12 +62,18 @@ def _secret() -> str:
 def issue_token(user: User, ttl_seconds: int | None = None) -> str:
     now = int(time.time())
     ttl = ttl_seconds or get_settings().jwt_ttl_hours * 3600
+    # jti — идентификатор токена: по нему токен отзывается при выходе (deps.revoke)
     claims = {"sub": user.username, "role": user.role, "name": user.full_name,
-              "iss": ISSUER, "iat": now, "exp": now + ttl}  # fmt: skip
+              "iss": ISSUER, "iat": now, "exp": now + ttl, "jti": uuid.uuid4().hex}  # fmt: skip
     return jwt.encode(claims, _secret(), algorithm=ALGORITHM)
 
 
 def read_token(token: str) -> User:
+    return decode_token(token)[0]
+
+
+def decode_token(token: str) -> tuple[User, dict]:
+    """Проверенный токен → (сотрудник, claims)."""
     try:
         claims = jwt.decode(
             token, _secret(), algorithms=[ALGORITHM], issuer=ISSUER,
@@ -76,4 +83,4 @@ def read_token(token: str) -> User:
         raise InvalidTokenError(str(e)) from e
     if claims["role"] not in ROLES:
         raise InvalidTokenError("unknown role")
-    return User(claims["sub"], claims["role"], claims.get("name", ""))
+    return User(claims["sub"], claims["role"], claims.get("name", "")), claims

@@ -18,6 +18,7 @@ from bankmate.agent.memory import get_memory
 from bankmate.auth import store as users
 from bankmate.auth.deps import (
     ROLE_NAMES,
+    CurrentSession,
     CurrentUser,
     Operator,
     Supervisor,
@@ -25,6 +26,8 @@ from bankmate.auth.deps import (
     own_session,
     record_login_failure,
     reset_login_failures,
+    revoke,
+    role_requirement,
 )
 from bankmate.auth.security import User, issue_token
 from bankmate.config import get_settings
@@ -173,6 +176,13 @@ def _user_info(user: User) -> dict:
             "role_name": ROLE_NAMES[user.role]}  # fmt: skip
 
 
+@app.post("/auth/logout", status_code=204)
+def logout(session: CurrentSession) -> None:
+    user, claims = session
+    revoke(claims)
+    users.audit(user, "logout")
+
+
 @app.get("/auth/me")
 def me(user: CurrentUser) -> dict:
     return _user_info(user)
@@ -312,7 +322,7 @@ def _public_pending(pending: dict) -> dict:
     """Карточка для клиента: без thread_id, с ролью, нужной для подтверждения."""
     role = required_role(pending)
     return {**{k: v for k, v in pending.items() if k != "thread_id"},
-            "required_role": role, "required_role_name": ROLE_NAMES[role]}  # fmt: skip
+            "required_role": role, "required_role_name": role_requirement(role)}  # fmt: skip
 
 
 # ---------- чат ----------
@@ -446,7 +456,7 @@ def chat_resume_stream(
     if req.approved and not user.can(role):
         users.audit(user, "action_denied", {"tool": pending["tool"], "args": pending["args"],
                                             "required_role": role}, session_id=sid)  # fmt: skip
-        raise HTTPException(403, f"Подтвердить может только {ROLE_NAMES[role]} или выше")
+        raise HTTPException(403, f"Подтвердить может только {role_requirement(role)}")
     pending = get_memory().pop_pending(sid)  # одноразово: GETDEL
     if not pending:
         raise HTTPException(404, "Нет действия, ожидающего подтверждения")
